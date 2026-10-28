@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>晨曦 · 基本面研究</title><link rel="stylesheet" href="/styles.css"><script defer src="/app.js"></script></head>
+<body>
+<header><a class="brand" href="/" aria-label="晨曦研究首页"><span class="mark">晨</span><span><b>晨曦研究</b><small>FUNDAMENTAL RESEARCH</small></span></a><span id="session" class="pill">尚未连接</span><button id="logout" class="subtle" hidden>退出</button></header>
+<main>
+  <div class="intro"><p class="eyebrow">RESEARCH WORKSPACE / 基本面研究工作台</p><h1>从原始证据，到可审校的研究。</h1><p>固定财务口径 · 保留来源版本 · 研究员最终审校</p></div>
+  <div id="notice" role="status" aria-live="polite">使用管理员发给您本人的访问令牌。令牌仅保留在本页内存，刷新后需重新连接。</div>
+  <section id="login" class="card narrow"><p class="eyebrow">PERSONAL ACCESS</p><h2>连接您的研究空间</h2><p class="muted">每位研究员使用独立令牌。不要共用身份；资料、研究记录和评分按服务端授权访问。</p><label>个人访问令牌<input id="token" type="password" autocomplete="off" placeholder="输入您的个人访问令牌"></label><label>或选择个人令牌文件<input id="token-file" type="file" accept=".txt"></label><button id="connect">连接服务</button></section>
+  <div id="workspace" hidden>
+    <section class="service-strip" aria-label="服务与使用范围"><div><span class="status-dot"></span><strong id="model-state">正在读取模型状态</strong><span id="endpoint-state" class="muted"></span></div><p id="data-policy"></p><p id="usage-state" class="muted small">尚未读取本人额度</p><button id="refresh-usage" class="subtle">刷新本人额度</button><p class="muted small">模型仅解释通过引用核验的资料；财务数字由代码计算。原文匹配不证明因果关系，不自动评级或交易。</p></section>
+    <nav class="workspace-nav" aria-label="工作台导航"><button id="research-tab" class="nav-button active" aria-current="page">研究与报告</button><button id="experiments-tab" class="nav-button">A/B 实验</button><button id="operations-tab" class="nav-button" hidden>管理与运行</button></nav>
+    <section id="research-view">
+      <div class="columns"><aside>
+        <section class="card"><div class="section-title"><h2>01 / 资料</h2><button id="sample" class="subtle">导入合成样例</button></div><p class="muted small">财务支持标准长表 CSV 或 JSON；研究文档使用 JSON。请按模板从 Excel 导出 UTF-8 CSV，不支持任意工作簿自动解析。</p><a class="template-link" href="/examples/financials-template.csv" download>下载财务 CSV 模板 ↗</a><label>财务数据 CSV / JSON<input id="financial-file" type="file" accept=".csv,.json,text/csv,application/json"></label><label>研究文档 JSON<input id="document-file" type="file" accept=".json,application/json"></label><div class="upload-confirmation"><label class="check"><input id="approved-sanitized" type="checkbox">我确认本次真实样本已获公司批准且完成脱敏，同意存储于 Render / Neon 并交由 DeepSeek 处理。</label><p class="muted small">确认项默认不选。系统不会自动证明或完成脱敏；合成样例无需勾选。</p></div><button id="upload" class="secondary">上传资料</button><p id="resource-note" class="muted small"></p></section>
+        <section class="card"><h2>02 / 发起研究</h2><form id="research"><label>财务数据集<select id="dataset" required><option value="">请先上传资料</option></select></label><label>研究时点<input id="asof" type="date" required></label><label>研究问题<textarea id="question" required minlength="4" maxlength="2000" rows="4" placeholder="例如：利润率的变化是否得到现金流支持？"></textarea></label><fieldset><legend>研究文档 · 仅当前公司</legend><div id="documents" class="muted">选择财务数据后显示</div></fieldset><label>加入 A/B 实验（可选）<select id="research-experiment"><option value="">不加入实验</option></select></label><p id="assignment-note" class="muted small">由服务端分配策略。配对实验将以相同输入创建两份独立报告。</p><label>DCF 假设 JSON（可选）<input id="dcf-file" type="file" accept=".json,application/json"></label><button id="submit" type="submit">开始研究 →</button></form></section>
+      </aside>
+      <section class="card reports"><div class="section-title"><div><p class="eyebrow">RESEARCH RECORDS</p><h2>03 / 报告与审校</h2></div><button id="refresh" class="subtle">刷新任务</button></div><div class="report-layout"><div id="runs" class="runs"><p class="muted">还没有研究任务</p></div><article id="report"><div class="empty"><span>证据先行</span><h3>研究报告将在这里生成</h3><p>查看财务计算、证据原文、未解决冲突和执行状态。缺失资料与核心校验失败会明确标记。</p></div></article></div></section></div>
+    </section>
+    <section id="experiments-view" hidden>
+      <div class="experiment-intro"><div><p class="eyebrow">CONTROLLED COMPARISON</p><h2>比较检索与推理策略</h2><p class="muted">A 保留现有受控策略；B 增加来源多样性与证据缺口规划。两组共用全部权限与校验门禁。</p></div><button id="refresh-experiments" class="secondary">刷新实验</button></div>
+      <div class="experiment-layout">
+        <aside><section class="card"><h2>创建实验</h2><form id="create-experiment"><label>实验名称<input id="experiment-name" required maxlength="120" placeholder="例如：季度财报研究质量比较"></label><label>实验方式<select id="experiment-mode"><option value="paired">个人配对 · 同输入生成两份报告</option><option value="online">企业固定分组 · 需实验管理权限</option></select></label><button id="experiment-create" type="submit">创建实验</button></form><p class="muted small">个人配对实验仅本人可见。企业实验按参与者固定分组，管理员可看聚合统计；参与者只看自己的样本。分组设定不保证小样本人数均衡。</p></section><section class="card"><h2>选择实验</h2><div id="experiment-list"><p class="muted">尚未读取实验</p></div></section></aside>
+        <section class="card experiment-results"><div id="experiment-detail"><div class="empty"><span>真实记录 · 明确缺口</span><h3>选择实验后查看两组结果</h3><p>只展示服务端返回的样本、执行状态、耗时和人工评分。没有数据时保持空白，不预填效果。</p></div></div><article id="experiment-sample" hidden></article></section>
+      </div>
+    </section>
+  </div>
+  <section id="operations-view" hidden><div class="section-title"><div><p class="eyebrow">OPERATIONS &amp; ACCESS</p><h2>管理与运行</h2></div><button id="refresh-operations" class="secondary">刷新运行观测</button></div><p class="callout">按 10 名员工、最多 2 个研究任务并发验收。免费服务会休眠；本页仅在管理员主动刷新时采集，未配置离线通知。确认告警不会停止或掩盖仍然存在的问题。</p><section class="card"><h2>运行状态与告警</h2><div id="operations-summary"></div><div id="operations-alerts"></div></section><div class="experiment-layout"><section class="card"><h2>员工权限</h2><p class="muted small">只管理部署时已登记的本人企业账号。可暂停账号或收窄权限；不能在此扩大登记权限。已发出的模型请求不能撤回，后续调用和结果提交会再次检查权限。</p><div id="operations-principals"></div></section><section class="card"><h2>每日限额与资料容量</h2><p class="muted small">日界线采用 UTC。模型限额按 HTTP 尝试次数计，包括重试；不是金额上限。资料容量仅指规范化原文数据，不包含 checkpoint、索引与审计记录。</p><form id="operations-limits"></form></section></div></section>
+  <footer>研究辅助工具 · 计算与来源可追溯 · 服务连接与模型配置不代表企业生产验收</footer>
+</main>
+</body></html>

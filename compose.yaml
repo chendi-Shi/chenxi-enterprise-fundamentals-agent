@@ -1,0 +1,75 @@
+name: chenxi-fundamentals
+x-python: &python
+  build: .
+  image: chenxi-fundamentals-python:0.1.0
+  env_file: .env
+  environment:
+    DATABASE_URL: postgresql+psycopg://fundamentals:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/fundamentals
+    APP_ENV: ${APP_ENV:-production}
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  mem_limit: 768m
+  cpus: 1.0
+  read_only: true
+  tmpfs: [/tmp]
+  networks: [backend,egress]
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b
+    environment:
+      POSTGRES_USER: fundamentals
+      POSTGRES_DB: fundamentals
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U fundamentals -d fundamentals"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+  migrate:
+    <<: *python
+    command: [python,-m,fundamentals.migrate]
+    depends_on:
+      postgres: {condition: service_healthy}
+  python-api:
+    <<: *python
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD,python,-c,"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+  worker:
+    <<: *python
+    command: [python,-m,fundamentals.worker]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    restart: unless-stopped
+  gateway:
+    build: ./java-gateway
+    image: chenxi-fundamentals-java:0.1.0
+    environment:
+      SERVICE_SECRET: ${SERVICE_SECRET:?set SERVICE_SECRET}
+      CLIENTS_JSON: ${CLIENTS_JSON:?set CLIENTS_JSON}
+      PYTHON_URL: http://python-api:8000
+    ports: ["${GATEWAY_BIND:-127.0.0.1}:8080:8080"]
+    networks: [backend,ingress]
+    depends_on:
+      python-api: {condition: service_healthy}
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    mem_limit: 512m
+    cpus: 1.0
+    read_only: true
+    tmpfs: [/tmp]
+    restart: unless-stopped
+volumes:
+  postgres-data:
+networks:
+  backend: {internal: true}
+  egress: {}
+  ingress: {}

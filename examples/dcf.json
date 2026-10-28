@@ -1,0 +1,32 @@
+{
+  "cash_flow_type": "FCFF",
+  "base_cash_flow": "140000000",
+  "currency": "CNY",
+  "growth_rates": [
+    "0.15",
+    "0.12",
+    "0.10",
+    "0.08",
+    "0.06"
+  ],
+  "discount_rate": "0.10",
+  "discount_rate_type": "WACC",
+  "terminal_growth": "0.03",
+  "net_debt": "210000000",
+  "equity_adjustment": "0",
+  "shares_outstanding": "100000000",
+  "source_id": "SYNTHETIC-ANALYST-DCF",
+  "source_locator": "完全虚构：标准化年度 FCFF 及显式折现假设；未经真实财报核验",
+  "available_at": "2026-03-31",
+  "cash_flow_period_end": "2025-12-31",
+  "sensitivity_discount_rates": [
+    "0.09",
+    "0.10",
+    "0.11"
+  ],
+  "sensitivity_terminal_growth_rates": [
+    "0.02",
+    "0.03",
+    "0.04"
+  ]
+}

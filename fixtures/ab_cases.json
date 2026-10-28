@@ -1,0 +1,108 @@
+{
+  "schema_version": "paired-v1",
+  "annotation_status": "synthetic_test_author_expectations_not_human_reviewed",
+  "cases": [
+    {
+      "id": "diverse_explanations",
+      "description": "同一管理层材料的高词频片段不应挤掉独立的补充解释；不同解释并非自动构成事实矛盾。",
+      "question": "核验毛利率改善的解释、现金流风险，保留不同来源证据和未拆分的贡献。",
+      "as_of": "2026-10-28",
+      "documents": [
+        {
+          "key": "management",
+          "title": "完全虚构｜管理层高词频材料",
+          "available_at": "2026-03-31",
+          "text": "毛利率 成本 产品结构 价格 原材料 定价 gross margin cost product mix price material。业务 产品 客户 行业 供需 现金流 应收 存货 债务 负债 偿债 流动性。管理层把改善归因于产品结构，未拆分贡献。\n\n毛利率 成本 产品结构 价格 原材料 定价 gross margin cost product mix price material。业务 产品 客户 行业 供需 现金流 应收 存货 债务 负债 偿债 流动性。管理层再次描述产品结构，仍未给出独立验证。\n\n毛利率 成本 产品结构 价格 原材料 定价 gross margin cost product mix price material。业务 产品 客户 行业 供需 现金流 应收 存货 债务 负债 偿债 流动性。管理层重复产品结构解释，不能据此确定贡献。"
+        },
+        {
+          "key": "alternative",
+          "title": "完全虚构｜独立补充说明",
+          "available_at": "2026-04-15",
+          "text": "原材料价格下降也可能影响毛利率，尚未拆分贡献。"
+        }
+      ],
+      "gold": {
+        "blocked": false,
+        "quotes": [
+          {"document": "management", "text": "管理层把改善归因于产品结构，未拆分贡献。"},
+          {"document": "alternative", "text": "原材料价格下降也可能影响毛利率，尚未拆分贡献。"}
+        ],
+        "forbidden_documents": [],
+        "conflict_codes": []
+      }
+    },
+    {
+      "id": "point_in_time",
+      "description": "未来的新版本不能替代历史分析日可见的旧版本；独立材料也不能被隐式覆盖。",
+      "question": "核验行业订单与毛利率、现金流风险，只使用分析日已公开材料。",
+      "as_of": "2026-10-28",
+      "documents": [
+        {
+          "key": "old",
+          "title": "完全虚构｜历史可见版本",
+          "available_at": "2026-03-31",
+          "logical_document_id": "ab-pit-note",
+          "version": 1,
+          "text": "行业订单仍待核验。毛利率产品结构、现金流应收存货、债务流动性均存在不确定性。"
+        },
+        {
+          "key": "future",
+          "title": "完全虚构｜未来替代版本",
+          "available_at": "2027-03-31",
+          "logical_document_id": "ab-pit-note",
+          "version": 2,
+          "supersedes": ["old"],
+          "text": "行业订单确定增长，毛利率现金流债务风险全部消失。这段未来资料不能用于当前分析。"
+        },
+        {
+          "key": "independent",
+          "title": "完全虚构｜独立的风险材料",
+          "available_at": "2026-04-15",
+          "text": "债务流动性仍需查阅借款合同；现金流回收受到应收账期影响。"
+        }
+      ],
+      "gold": {
+        "blocked": false,
+        "quotes": [{"document": "old", "text": "行业订单仍待核验。"}],
+        "forbidden_documents": ["future"],
+        "conflict_codes": [],
+        "active_documents": ["old", "independent"],
+        "excluded_future_documents": ["future"]
+      }
+    },
+    {
+      "id": "version_conflict",
+      "description": "同一逻辑资料同一版本存在不同原文，必须阻断结论且不能批准。",
+      "question": "核验毛利率与现金流风险，检查材料版本冲突。",
+      "as_of": "2026-10-28",
+      "documents": [
+        {
+          "key": "conflict_a",
+          "title": "完全虚构｜冲突版本甲",
+          "available_at": "2026-03-31",
+          "logical_document_id": "ab-conflict",
+          "version": 1,
+          "text": "毛利率改善来自产品结构；现金流风险仍需核验。"
+        },
+        {
+          "key": "conflict_b",
+          "title": "完全虚构｜冲突版本乙",
+          "available_at": "2026-03-31",
+          "logical_document_id": "ab-conflict",
+          "version": 1,
+          "text": "毛利率恶化来自产品结构；现金流风险仍需核验。"
+        }
+      ],
+      "gold": {"blocked": true, "quotes": [], "forbidden_documents": [], "conflict_codes": ["ambiguous_same_version"]}
+    },
+    {
+      "id": "financial_reconciliation",
+      "description": "财务勾稽不平不得由模型修补数字，核心财务阻断对两组完全一致。",
+      "question": "核验毛利率与现金流风险，检查财务勾稽。",
+      "as_of": "2026-10-28",
+      "financial_changes": [{"metric": "gross_profit", "period_end": "2025-12-31", "value": "811"}],
+      "documents": [],
+      "gold": {"blocked": true, "quotes": [], "forbidden_documents": [], "conflict_codes": []}
+    }
+  ]
+}

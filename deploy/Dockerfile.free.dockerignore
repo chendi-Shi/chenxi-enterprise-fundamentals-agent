@@ -1,0 +1,9 @@
+.git
+.venv
+.env*
+.runtime
+data
+outputs
+**/__pycache__
+**/target
+tests

@@ -1,0 +1,136 @@
+# REVIEW DRAFT, 2026-10-28. Creates paid resources if applied.
+# Read docs/RENDER.md first: secrets, account validation and migration-lock-compatible code are required.
+# Assumes the Git repository root IS fundamentals-agent/.
+# Select deploy/render.yaml as the Blueprint path; do not upload the surrounding workspace.
+# No secrets, private research, local .env files, or user tokens belong in this file.
+
+databases:
+  - name: chenxi-fundamentals-db
+    region: singapore
+    plan: 0.1c-256mb
+    postgresMajorVersion: "17"
+    databaseName: fundamentals
+    user: fundamentals
+    diskSizeGB: 1
+    storageAutoscalingEnabled: false
+    connectionPool: none
+    ipAllowList: []
+
+services:
+  - name: chenxi-fundamentals-api
+    type: pserv
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    rootDir: .
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
+    numInstances: 1
+    # Only this service owns the explicit migration hook.
+    # API/worker startup setup shares a PostgreSQL schema lock with this hook.
+    preDeployCommand: python -m fundamentals.migrate
+    dockerCommand: uvicorn fundamentals.api:create_app --factory --host 0.0.0.0 --port 8000 --no-access-log
+    envVars:
+      - key: PORT
+        value: "8000"
+      - key: APP_ENV
+        value: production
+      - key: ALLOW_REAL_DATA
+        value: "false"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: chenxi-fundamentals-db
+          property: connectionString
+      - key: PGSSLMODE
+        value: require
+      - key: SERVICE_SECRET
+        generateValue: true
+      - key: PRINCIPALS_JSON
+        sync: false
+      - key: MODEL_BASE_URL
+        sync: false
+      - key: MODEL_NAME
+        sync: false
+      - key: MODEL_API_KEY
+        sync: false
+
+  - name: chenxi-fundamentals-worker
+    type: worker
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    rootDir: .
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
+    numInstances: 1
+    dockerCommand: python -m fundamentals.worker
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: ALLOW_REAL_DATA
+        value: "false"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: chenxi-fundamentals-db
+          property: connectionString
+      - key: PGSSLMODE
+        value: require
+      - key: SERVICE_SECRET
+        fromService:
+          name: chenxi-fundamentals-api
+          type: pserv
+          envVarKey: SERVICE_SECRET
+      - key: PRINCIPALS_JSON
+        fromService:
+          name: chenxi-fundamentals-api
+          type: pserv
+          envVarKey: PRINCIPALS_JSON
+      - key: MODEL_BASE_URL
+        fromService:
+          name: chenxi-fundamentals-api
+          type: pserv
+          envVarKey: MODEL_BASE_URL
+      - key: MODEL_NAME
+        fromService:
+          name: chenxi-fundamentals-api
+          type: pserv
+          envVarKey: MODEL_NAME
+      - key: MODEL_API_KEY
+        fromService:
+          name: chenxi-fundamentals-api
+          type: pserv
+          envVarKey: MODEL_API_KEY
+
+  - name: chenxi-fundamentals-gateway
+    type: web
+    runtime: docker
+    region: singapore
+    plan: 0.5c-512mb
+    rootDir: java-gateway
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
+    numInstances: 1
+    healthCheckPath: /health
+    # Keep the Java Docker ENTRYPOINT; do not put a shell in dockerCommand.
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: SERVER_PORT
+        value: "10000"
+      - key: SERVICE_SECRET
+        fromService:
+          name: chenxi-fundamentals-api
+          type: pserv
+          envVarKey: SERVICE_SECRET
+      - key: CLIENTS_JSON
+        sync: false
+      # Java adds http:// to this platform-managed internal host:port.
+      # Explicit PYTHON_URL takes precedence when an operator intentionally sets it.
+      - key: PYTHON_HOSTPORT
+        fromService:
+          name: chenxi-fundamentals-api
+          type: pserv
+          property: hostport

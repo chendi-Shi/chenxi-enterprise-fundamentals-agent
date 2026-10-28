@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chenxi-fundamentals"
+version = "0.1.0"
+description = "Java gateway + Python LangGraph fundamental research service"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+  "langgraph==1.2.16", "langgraph-checkpoint-postgres==3.2.0",
+  "langgraph-checkpoint-sqlite>=3,<4", "psycopg[binary]>=3.2,<4",
+  "sqlalchemy>=2.0,<3", "fastapi>=0.135,<1", "uvicorn>=0.41,<1",
+  "pydantic>=2.11,<3", "httpx>=0.28,<1", "pypdf>=6,<7",
+  "cryptography>=46.0.7,<47",
+]
+[project.optional-dependencies]
+dev = ["pytest>=9,<10", "pytest-asyncio>=1,<2", "ruff>=0.14,<1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+

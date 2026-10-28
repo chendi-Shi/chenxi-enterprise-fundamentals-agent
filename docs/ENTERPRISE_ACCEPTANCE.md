@@ -1,0 +1,72 @@
+# 企业研究 Agent：要求与验收证据
+
+## 当前放行结论：仅受控试点，正式生产验收未完成
+
+已发布真实服务并通过工程验收，不等于已达到公司日常正式投研使用标准。当前仅放行本人独立令牌、公司逐份批准的脱敏资料、研究员复核的受控试点。
+
+| 正式生产验收项 | 当前证据与缺口 | 放行状态 |
+|---|---|---|
+| 真实核心投研用例 | 原券商样本未知口径保持阻断；新增获批官方年报案例已完成 27 项来源检查、14 项独立数值复算，两份真实 DeepSeek 报告已通过来源与数值技术验收，停在待审校；尚无研究员采纳记录 | 未完成 |
+| A/B 业务效果 | 配对/分桶/权限/计数已验证；新官方真实样本两组均有可审校报告；无真人质量评分，不能宣布策略胜出 | 未完成 |
+| 可用性与容量 | 用户确认 10 人、最多 2 个研究任务并发；审计等待修复镜像在 512 MiB / 0.1 CPU 下连续两轮、每轮 10 个任务通过严格检查，合计 20 个任务全部工具成功，实际并发峰值为 2；旧失败及各轮边界见 [CAPACITY.md](CAPACITY.md)。Free 会休眠，仍无企业 SLA | 未完成 |
+| 灾备与故障处置 | 最新包含真实配对报告的 v4 云库快照已加密备份并恢复到另一全新空库，21 表摘要、所有者、审计链和检查点核验通过；此前更新前云库的 16 表恢复是独立历史记录，不与本次相加。尚未配置定时异地备份、值班通知或公司 RPO/RTO | 部分完成 |
+| 员工凭证生命周期 | v4 已实现持久化在线撤权及权限收窄，独立凭证与并发隔离测试通过；用户选择不授予现有账号管理员权限，真实员工发放、轮换、离职演练仍未完成 | 部分完成 |
+
+SSO 不是当前必需前提：用户已经接受每人独立令牌。免费预算不授权升级付费资源；若未来需要全天稳定运行，应由公司提供满足容量目标的现有资源，或另行明确批准托管预算。上述缺口未关闭前，不将工程测试数量表述为企业生产就绪或业务正确率。
+
+日期：2026-10-28。此矩阵描述代码中的执行边界和可复现测试，**不等于企业生产认证、事实正确率或收益承诺**。当前线上为 `fundamentals-python/4`，运行提交 `b41c862449bc32c88c2b4f5c4cfe047364e474ff`，于 2026-10-28 15:23:01 Asia/Shanghai 发布；部署后 24 项实际公网只读检查通过，数据政策、真实模型网关和工作流版本正确，现有账号的三个管理员 GET 仍为 403。当前线上记录以 [VERIFICATION.md](VERIFICATION.md) 的最终发布段落为准。本文列出的单元测试使用合成样例；获批真实样本与真人研究质量验收另行区分。本次新仓库交付完整源码快照及文档，新增修改限于文档，不重新部署或改变管理员权限。
+
+## 要求、实现与边界
+
+| 用户关注的问题 | 已实现的执行控制 | 代码与可复现证据 | 仍有边界 |
+|---|---|---|---|
+| 模型提出不存在的工具 | 服务端注册表唯一决定工具集合；未知工具返回结构化错误；规划器只选固定主题，图边界再次验证。拒绝后重规划有上限 | `tools.py`、`graph.py`；`test_tools.py::test_unknown_tool_is_structured_and_only_offers_authorized_registry_names`；`test_graph.py::test_unknown_tool_proposal_has_structured_error_and_bounded_replans` | 自定义工具处理器是受信任服务端代码，仍需审查其实现；不允许模型临时注册工具 |
+| 工具存在但越权 | 权限和身份来自服务端；执行前验证 tenant/permission；模型参数中的身份、权限字段（含嵌套字段）被拒绝；图阶段另有限定动作集合 | `test_tools.py` 的权限、tenant、嵌套身份测试；`test_graph.py::test_known_but_unauthorized_tool_never_executes_or_replans_identity`、`test_allowed_registered_financial_tool_cannot_be_invoked_from_plan_stage` | 注册表不能自动证明一个新处理器的数据库查询隔离正确；新工具仍必须绑定已授权资源 |
+| JSON 正确但业务错误 | 本地 schema 后继续检查固定模板、未查主题、禁止提前停止、必查覆盖；财务另验证币种、期间、范围、PIT、重复冲突和资产负债勾稽；引用独立验证原文快照 | `test_planner.py`、`test_finance.py`；`test_graph.py::test_schema_valid_premature_stop_and_template_drift_are_rejected`、`test_schema_valid_unrelated_topic_is_rejected_before_retrieval` | 只能检查已编码业务不变量，不能保证所有语义真值。引用逐字一致不证明来源真实，也不证明模型的原因解释、预测或管理层表述成立 |
+| 部分工具失败 | 并行分支保留成功结果；依赖失败的节点跳过；核心财务/引用失败阻断，不能通过标为“可选”降低门禁；可选资料/模型失败明确列缺口 | `test_tools.py::test_partial_batch_preserves_success_and_skips_failed_dependencies`、`test_critical_failure_blocks_core_even_if_model_marks_call_optional`；`test_graph.py` 的核心/可选分支失败测试 | 可选分支失败后产生的是有缺口的审校底板，不是完整研究结论；不会伪造替代结果 |
+| 长上下文丢失关键约束 | 公司、分析日、会计范围、期间、问题、反馈、DCF 假设及未解决冲突原样固定；固定部分过大明确失败；历史只保留代码生成的动作/状态/引用；原文整体纳入或整体排除 | `context.py`；`test_context.py` 的 exact pinned、long history、whole quote、pinned overflow 测试；[CONTEXT.md](CONTEXT.md) | UTF-8 字节数是保守的 payload 预算，不是模型精确 token 数，且不包含系统/schema；不能保证被排除片段与问题无关，需沿保留的来源补查 |
+| 新旧文档相互矛盾 | 同逻辑文档、同版本、不同内容哈希为阻断冲突；新版本必须显式 supersedes 才替代；未来可见版本排除；旧快照和替代链保留；未解决冲突不自动择一 | `retrieval.py`；`test_retrieval.py` 的版本、替代链、PIT、歧义测试；`test_graph.py::test_structural_document_version_conflict_blocks_conclusion` | 能检测结构化版本冲突；不能穷尽不同文档之间所有自然语言矛盾。模型的 potential_conflict 只是带两处引用的待核查提示 |
+| 多 Agent/重复请求执行两遍 | 同一 tenant、subject 和规范化研究输入（含策略/版本等）归并到 canonical run；领取、会话锁、租约和 fencing 防止过期执行者提交；写工具不自动重试 | `test_private_work.py::test_simultaneous_distinct_submission_keys_create_one_canonical_run_and_one_claim`、`test_work_keys_isolate_actor_tenant_strategy_and_input_versions`；`test_storage.py`、`test_worker.py`；实际 PostgreSQL 探针 `test_postgres_startup.py`，见上线记录 | 去重覆盖本系统研究任务，**不承诺任意外部写操作 exactly-once**。超时前外部服务可能已经执行；后台线程/模型调用可能在取消后短暂继续，新的写工具需自己的幂等协议或补偿 |
+| 个人记忆/历史串到另一用户 | 资源默认私有；访问绑定 tenant+subject；run 与 checkpoint 再绑定 request；相同公司/内容不等于授权共享；恢复前核验用户权限和快照 | `test_private_work.py::test_same_tenant_users_cannot_list_read_review_retry_or_research_private_context`、`test_identical_business_snapshot_cannot_resume_another_private_scope`；`test_worker.py` 的撤权测试 | 当前“记忆”是授权资源和研究检查点，没有跨用户共享的模型长期记忆。公司 SSO、组织岗位、共享研究范围需接入真实身份目录后确定 |
+| 模型 API 失败或降级 | DeepSeek 使用官方 JSON object 协议，客户端继续本地类型、业务和引用校验；401/网络/空输出/截断/畸形 JSON 不变成成功；尝试有上限；规则模式显式标注，不冒充真实模型 | `model_protocol.py`；`test_model_protocol.py`、`test_planner.py`、`test_assessor.py`；实际 DeepSeek 调用记录见 [VERIFICATION.md](VERIFICATION.md) | 服务商可用性、延迟、限流和未来模型行为不能由应用保证；模型不可用时保留已验证的确定性结果并显示缺口，不偷偷换另一家模型 |
+| 用户反馈中的凭证或资料指令外发 | API 在保存已认证输入前拒绝已识别凭证，固定返回 422 `recognized_credential_in_input`；规划器和解读器在 HTTP 前再次检查；识别 DeepSeek 长 `sk-` 样式与已知密钥字段，来源指令仅为未受信任数据；模型不能直接执行工具 | `api.py`、`test_enterprise_adversarial.py`：问题/反馈/异常标签/来源标题/定位/原文/伪造 ContextPacket 等入口中，合成密钥导致 **0 次网络调用**；`test_context.py` 的 source injection 测试 | 模式检查不是完整 DLP，不能识别任意格式秘密。默认 `ALLOW_REAL_DATA=false`；有限真实样本授权及其门禁见下节，不是任意资料外传许可 |
+| 模型编造定性观察 | 模型最多读八段已验证原文，每段最多一千字符；最多五项观察；引用必须是已发送片段的精确子串；潜在冲突必须有不同对照引用；数字/算术模式受限；图边界再次独立验证自定义处理器输出 | `assessor.py`；`test_assessor.py`、`test_graph.py::test_custom_assessor_and_tool_cannot_insert_unverified_claims` | 解释统一标为“模型暂定解读（未证实）”。这些检查不能证明解释的语义蕴含、因果或重要性，不能代替研究员核验 |
+| A/B 消耗是否真实 | 仅保存服务商返回且通过严格整数、非负、上限、总和检查的 token usage；每个实际尝试计数，包括被本地拒绝的模型答案；按组件/模型/修订汇总；检查点重放不重复累计 | `model_usage.py`、`test_model_usage.py`；报告字段 `model_usage`；[AB_EVALUATION.md](AB_EVALUATION.md) 及本文件下节 | 不用上下文字节估算冒充 token；缺失/超时/格式无效标为未知；进程在 checkpoint 前失败可能漏记。金额无费率配置时不可用，不宣称账单完整 |
+| 每人独立访问凭证与限速 | 离线 CLI 为独立 subject 生成凭证，原值只写本地文件，网关存哈希；Python/Java 身份配置一致性和歧义检查；网关按 tenant+subject 限速，超限返回 429 与 Retry-After | `scripts/manage_access.py`、`test_access_admin.py`；Java `GatewaySecurityTest`、`GatewayRateLimitTest` | CLI 改配置后须同时部署身份注册表才生效；不是公司 SSO 或自动入离职同步。限速计数在单个网关进程内，不是跨副本全局配额 |
+| 标准 CSV 上传后仍受财务门禁 | `/v1/datasets/import` 复用确定性 JSON/长表 CSV 解析器，限制文件类型/大小并保留每项来源、期间、币种；上传资源绑定个人；真实样本逐次确认和所有者核验不绕过 | `api.py`、`finance.py`；`test_experiment_service.py::test_import_reuses_finance_parser_owner_gate_and_explicit_real_data_policy`；前端使用同一路径 | CSV 必须满足长表字段约定；不自动理解任意 Excel 模型、扫描财报或私有资料库格式 |
+| tenant 范围线上 A/B 分桶 | 服务端按实验、tenant、subject、版本稳定哈希分桶；冻结模型/流程/策略配置，不能由客户端指定分桶；共享实验管理单独要求 `experiment:manage`；聚合不开放个人原文 | `experiment_service.py`、`storage.py`；`test_experiment_service.py::test_shared_online_assignment_is_stable_and_aggregate_never_grants_private_context`、`test_http_strategy_override_visibility_permissions_and_rating_schema` | 五五分配是分桶规则，不保证小样本人数相等或组间可比；此轮实现不等于已完成真实员工随机实验，也不能由少量样例宣称显著性 |
+| 个人配对工作台与审评分离 | 同一个人的同一授权快照原子创建 A/B 两项；重复提交归并；不足容量整对回滚；工作台质量评分绑定任务与不可变的已完成报告修订号，缺失评分保持不可用 | `test_experiment_service.py::test_paired_submission_is_atomic_deduplicated_and_configuration_is_frozen`、`test_pair_rolls_back_when_second_run_would_exceed_subject_capacity`、`test_real_graph_pair_records_completion_review_and_revision_bound_quality_once`；工作台提供配置/提交/查看入口 | 配对实验仍受个人私有权限；自动引用覆盖不是人工正确率，个人评分不等于双盲评审或组织批准 |
+
+## Token 用量字段与恢复语义
+
+`report.model_usage` 包含：
+
+- `status`：`available` 表示已记录尝试都返回有效 usage；`partial` 表示只有部分尝试有有效 usage；没有有效计数时为 `unavailable`。
+- `attempt_count`、`reported_attempt_count`、`missing_usage_attempt_count`：本研究各次修订累计的实际记录数。
+- `totals`：有效计数的 `prompt_tokens`、`completion_tokens`、`total_tokens`；无有效计数为 `null`。`partial` 的总计只是已知下限，缺失不当作零。
+- `by_component`：区分 planner/assessor、服务商域名、配置模型；`by_revision`：区分修订。每组的 `reported_attempt_count=0` 时，零合计只代表没有已知计数。
+- `cost.status=unavailable`：不从猜测的模型费率换算金额。
+
+请求局部 collector 随异步任务/线程传递，结束时封存。超时线程的晚到响应不能改另一任务或已保存报告。内部 UUID 标识每次实际 HTTP 尝试，事件和该图节点的结果一并进入检查点；同一事件重放只算一次，修订的新请求单独计数，批准恢复不再次调用模型。未知 usage 不阻断有效研究结果。
+
+上述设计不是账务流水：进程在收到响应后、检查点提交前崩溃可能丢失计数；服务商可能对没有返回响应的请求计费。需要对账时，应读取服务商账单与服务器运行记录，不能把 `available` 解读为完整收费证明。旧报告没有此字段仍显示不可用，不回填猜测值。
+
+## 历史回归记录与当前工作流边界
+
+此前边界与新增统计验证使用以下命令（项目根目录，Windows）；当前代码仍可执行这些测试路径，但新增测试后重新运行的数量可能不同：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_tools.py tests/test_planner.py tests/test_assessor.py tests/test_context.py tests/test_retrieval.py tests/test_graph.py tests/test_model_protocol.py tests/test_model_usage.py tests/test_enterprise_adversarial.py tests/test_worker.py -q
+```
+
+历史记录：上述边界回归当次为 **210 passed**；另一组隐私/用量/上下文/解读/API/实验接口组合当次为 **110 passed**。保留这两次历史结果，不相加计作独立覆盖，也不视为当前完整套件结果；两组均不触发真实模型 API。最终审计等待修复版本的完整 Python 套件记录为 **427 passed、2 项 opt-in PostgreSQL skips**，实际 PostgreSQL 探针单独记录；部署后的 **24 项只读公网检查**同样是独立验证阶段。用户隔离/任务去重和 PostgreSQL 跨进程证据须结合对应测试及 [VERIFICATION.md](VERIFICATION.md)，不能把 SQLite 单元测试称为生产并发证明。
+
+上述早期回归曾对应工作流 `fundamentals-python/3`，当前线上工作流已为 `fundamentals-python/4`。历史报告保留阅读，但不同模型/工作流策略的检查点不能当作当前版本报告继续批准或修订；应重新提交研究。worker 拒绝旧版本及缺失策略标识，`test_worker.py::test_legacy_policy_cannot_resume_but_previous_report_remains_readable` 验证这两个情况。最终部署后只读核验确认 /4 正确，原有两份真实报告 JSON 保持不变，仍待审校、零人工评分、零批准；没有为重启核验额外调用模型。
+
+## 本次已批准的真实样本范围
+
+用户明确批准：**仅公司已批准且已脱敏的真实样本**可以存储在当前 Render/Neon，并将研究所需的受限检索片段发送给 DeepSeek；暂采用每人独立 token。后续另明确授权查找夸克样本，并确认了一份具体材料的历史财务表和必要短摘录。此授权不扩展到未经公司批准、未经脱敏或其他真实资料，不允许将整份网盘目录批量上传。
+
+代码默认仍是 `ALLOW_REAL_DATA=false`、`REAL_DATA_POLICY=synthetic_only`。只有同时设置 `ALLOW_REAL_DATA=true` 与 `REAL_DATA_POLICY=approved_sanitized_only`，并通过上传入口的显式 `approved_sanitized=true` 确认与个人资源授权核验，才允许相应真实样本。生产环境的 PostgreSQL、HTTPS 模型端点及身份配置要求继续有效；同一进程的 inline worker 不改变这些资料门禁。数据开关和策略写入 `execution_policy.data_policy`，切换策略后不得复用旧政策研究或旧实验配置。
+
+上传确认是用户对该样本范围的声明，**不代表系统自动脱敏、检查全部敏感内容或替公司完成批准**。凭证模式过滤不能替代人工脱敏与原始财报核验。后续企业保障仍需落实员工入离职与岗位管理、保留和删除制度、持续备份恢复安排、容量/SLA 与审计责任人；SSO 可后续接入，当前已接受每人独立令牌。已完成的工程检查、有限真实样本运行和手动恢复演练，不代表这些持续保障已经建立。

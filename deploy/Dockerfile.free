@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+FROM maven:3.9.9-eclipse-temurin-21 AS java-build
+WORKDIR /build
+COPY java-gateway/pom.xml .
+COPY java-gateway/src src
+RUN --mount=type=cache,id=chenxi-free-maven,target=/root/.m2 mvn --batch-mode verify
+
+FROM eclipse-temurin:21-jre@sha256:f37956012e0cb88400e5b3689aeae2d2d735364c1922ae2225536163b5a99f56 AS java-runtime
+
+FROM python:3.12-slim@sha256:12316debbfb86890f6b2d825820612741ba527ad5a44e3902759141d572bfe8f
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /app
+COPY pyproject.toml /app/
+COPY constraints.txt /app/
+RUN python -c "import pathlib,tomllib; pathlib.Path('/tmp/requirements.txt').write_text('\n'.join(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['dependencies']))" \
+    && pip install --no-cache-dir -c constraints.txt -r /tmp/requirements.txt \
+    && useradd --uid 10001 --create-home app && mkdir -p /app/data
+COPY src /app/src
+RUN pip install --no-cache-dir --no-deps . && chown -R app:app /app
+COPY --from=java-build /build/target/fundamentals-gateway-0.1.0.jar /app/gateway.jar
+COPY --from=java-runtime /opt/java/openjdk /opt/java/openjdk
+# Fail the build if this exact JRE cannot execute in the pinned Python base.
+RUN /opt/java/openjdk/bin/java -version
+ENV JAVA_HOME=/opt/java/openjdk INLINE_WORKER=true WORKER_CONCURRENCY=2 PORT=10000
+USER 10001
+EXPOSE 10000
+STOPSIGNAL SIGTERM
+CMD ["python","-m","fundamentals.free_runtime"]

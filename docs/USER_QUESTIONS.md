@@ -1,0 +1,314 @@
+# 用户问题、实现方案与验收状态
+
+整理日期：2026-10-28。本文按主题归并本会话中的问题、修正和上线要求，供私有源码仓库交接使用。明确标为“原话”的内容为可确认的用户表述；其余为问题归纳，不冒充逐字聊天记录。重复的上线催促合并记录，保留需求变化及失败历史。
+
+本文不包含凭证、账号标识、服务器内部标识、本机绝对路径、真实财务原文或真实报告附件。链接指向仓库代码和说明；真实材料、机器原始输出与密钥不随本文入库。当前部署事实以 [VERIFICATION.md](VERIFICATION.md) 最后的验证记录为准，不能把源码提交、仓库初始提交和运行版本混为一谈。
+
+## 先区分几类证据
+
+| 已有证据 | 可以说明什么 | 不能说明什么 |
+|---|---|---|
+| Python 完整回归 **427 passed，2 项 opt-in PostgreSQL 测试在该命令中跳过** | 已执行用例中的财务、协议、权限、工具、上下文、隔离、去重、治理等约束；实际 PostgreSQL 探针另有执行记录 | 不是 427 个真实用户或业务案例，也不是所有语义错误都已覆盖 |
+| Java **36 项测试通过** | 网关认证、授权、签名、路由、限速、转发和配置等实现行为 | 不是 36 次企业上线验收，也不证明研究结论正确 |
+| 修复后受限容器连续两轮，**每轮 10 任务、合计 20 任务**严格检查通过 | 同条件下所有工具成功、同人重放归并、跨用户拒绝、审计重建并发峰值为 2；没有 OOM | 使用合成资料和规则模式、零付费模型调用；不是 20 个真实研究问题，不证明长期云端容量或 SLA |
+| 发布后 **24 项实际公网只读检查通过** | 健康、鉴权、现有用户无管理员权限、工作流及数据政策、已有报告持久化等线上状态 | 没有重新生成或批准真实报告，不是 24 份业务报告的质量评价 |
+| 一个获批真实财务案例的 A/B 配对 | 两组均有真实 DeepSeek 调用、数值 oracle 与引用校验通过的待审报告 | 没有真人质量评分，不支持宣布 A 或 B 胜出 |
+
+这些数字属于不同层次，不能相加包装成“通过多少项企业认证”。详细成功与失败记录见 [VERIFICATION.md](VERIFICATION.md)、[CAPACITY.md](CAPACITY.md)。
+
+## 初始设计建议与实际范围
+
+用户最初提供的设计稿强调可靠数据、确定性计算、受控规划与证据引用。后续明确选择“晨曦内部资料 + 上传财务数据”，并要求 Java/Python、实际 LangGraph、真实模型和可访问的服务。实现范围按后续选择收敛，不能把设计稿列举的候选组件全部写成已交付。
+
+| 初始建议 | 当前实际情况 |
+|---|---|
+| yfinance、SEC EDGAR/XBRL、Wind、Tushare、AkShare | 未实现这些自动数据连接器。当前入口是授权资料与标准财务 JSON/长表 CSV；官方财报案例是本地选择、核对后上传，不是自动官方数据管道 |
+| ChromaDB、LlamaIndex 或向量 RAG | 未采用。当前是带公司、可见日期、版本和来源定位的词法 BM25 检索 |
+| DCF、EV/EBITDA | 已有受限确定性计算，必须有匹配口径及显式输入；不自动生成现金流预测、折现率、同业清单或市场价格 |
+| Altman Z-Score、Piotroski F-Score | 未实现；不能从现有字段或测试推断已经支持 |
+| Rule of 40 | 仅实现软件行业、可比完整年度下的 `营收同比 + (CFO-capex)/营收` 代理版本；不是所有行业通用指标，不等于验证了公司披露口径 |
+| 多角色财务、估值、风险、情绪预测 Agent | 未交付自主 persona 研究群或新闻情绪预测系统。当前是一个受控 LangGraph 研究图、工具边界和两个模型职责，并处理并发研究任务 |
+| 买入/持有/卖出、自动目标价或交易 | 当前不自动给买卖评级、不触发交易；DCF 只有显式假设下的计算结果。报告提供证据、限制和人工审校入口 |
+| 外部案例的方向预测准确率、幻觉降低比例或标准认证 | 未独立核验，也不作为本项目证据；不在本文复用这些无可验证出处的统计 |
+
+实现定义见 [财务方法](FINANCIAL_METHODS.md)、[架构](ARCHITECTURE.md)、[v4 实现说明](V4_IMPLEMENTATION.md)。
+
+## 需求、架构与上线选择
+
+### Q01：按提供的方案构建金融基本面 Agent
+
+- **原话：**“按这个构建一个金融基本面agent”。
+- **方案：**把财务事实、确定性计算、受控规划、证据检索、暂定解释、人工审校分开；来源和失败状态随结果保留。
+- **代码：**[finance.py](../src/fundamentals/finance.py)、[graph.py](../src/fundamentals/graph.py)、[retrieval.py](../src/fundamentals/retrieval.py)、[assessor.py](../src/fundamentals/assessor.py)。
+- **证据：**[财务测试](../tests/test_finance.py)、[图测试](../tests/test_graph.py)；获批真实案例的计算和模型调用另见验证记录。
+- **状态与未完成：**基础研究流程已实现并上线运行；自动多市场数据获取、泛化预测和全部初始指标不在当前交付范围。
+
+### Q02：企业使用，必须用 LangGraph 并真正上线
+
+- **原话：**“我在晨曦私募，企业使用，用langgraph 然后需要上线”。
+- **关联原话：**“用的什么框架，能够解决什么问题 什么问题是框架无法解决需要自己开发的”。Spring Security 提供认证授权机制，FastAPI/Pydantic 提供接口及结构校验，LangGraph 提供图、检查点和中断恢复，PostgreSQL 提供事务与锁；财务语义、资源所有权、工具白名单、任务幂等、预算和引用核验需要项目自己开发，逐项映射见 [框架与自研边界](ARCHITECTURE.md)。
+- **方案：**采用真正的 Python LangGraph，持久保存检查点、任务及人工中断；企业身份和执行约束由应用代码另行实现。
+- **代码：**[graph.py](../src/fundamentals/graph.py)、[worker.py](../src/fundamentals/worker.py)、[storage.py](../src/fundamentals/storage.py)。
+- **证据：**[worker 测试](../tests/test_worker.py)、[PostgreSQL 初始化测试](../tests/test_postgres_startup.py)、[PostgreSQL 实验测试](../tests/test_postgres_experiments.py)；公网运行记录。
+- **状态与未完成：**实际服务已运行；LangGraph 不自动保证财务真实性、权限隔离或企业认证，不能只因使用框架就宣称正式生产就绪。
+
+### Q03：技术栈应以 Java 和 Python 为主，而非 TypeScript 展示原型
+
+- **问题归纳：**需要真实 Java/Python 后端与实际 Agent，不能只有页面或预设演示。
+- **方案：**Java 21/Spring Boot 负责页面和网关；Python/FastAPI/LangGraph 负责研究、计算与持久化。早期 TypeScript 页面原型不作为当前服务后端。
+- **代码：**[Java 网关](../java-gateway/)、[Python 应用](../src/fundamentals/api.py)、[免费容器](../deploy/Dockerfile.free)。
+- **证据：**36 项 Java 测试、Python 回归、实际网关到 Python 的 HTTP 验收及模型执行。
+- **状态与未完成：**当前运行架构符合该选择；不将早期原型页面可访问视为后端 Agent 验收。
+
+### Q04：第一版研究数据从哪里来
+
+- **用户选择：**“晨曦内部资料 + 上传财务数据”。
+- **方案：**本人上传已授权资料与标准化财务事实；资源保存所有者、公司、可见日期、版本和来源。JSON/长表 CSV 复用同一财务校验器。
+- **代码：**[上传入口](../src/fundamentals/api.py)、[解析与计算](../src/fundamentals/finance.py)、[来源文档](../src/fundamentals/retrieval.py)。
+- **证据：**[数据批准测试](../tests/test_data_approvals.py)、[API 安全测试](../tests/test_security_api.py)、[示例与格式](../examples/)。
+- **状态与未完成：**上传路径可用；尚未把公司整个资料库接入生产，也不自动理解任意 Excel 模型或扫描 PDF。
+
+### Q05：部署在哪里，为什么后来采用免费云方案
+
+- **用户最初选择：**“公司内网 Linux / Docker”；后续改为实际云部署，并限定托管免费、模型 API 按量付费。
+- **方案：**保留 Docker 方案，最终免费配置使用单个 Render Web 容器和 Neon PostgreSQL；同容器启动 Java、仅回环监听的 Python API 及 inline worker。
+- **代码：**[render-free.yaml](../deploy/render-free.yaml)、[Dockerfile.free](../deploy/Dockerfile.free)、[free_runtime.py](../src/fundamentals/free_runtime.py)。
+- **证据：**[进程监督测试](../tests/test_free_runtime.py)、[inline worker 测试](../tests/test_inline_worker.py)、实际免费部署记录。
+- **状态与未完成：**已上线且没有因实现擅自升级付费托管；免费休眠、冷启动和额度限制继续存在，不能保证全天稳定运行。
+
+### Q06：为什么反复要求继续上线，最终是否真的可用
+
+- **问题归纳：**多次催促继续部署、验证和修复，不要停留在方案、代码包或“可以上线”的口头承诺。这里合并重复催促，不省略失败记录。
+- **方案：**分别验证构建、容器启动、公网鉴权、资料上传、真实模型研究、持久化及重启后的报告保持；业务报告状态和执行状态分别展示。
+- **代码：**[服务入口](../src/fundamentals/api.py)、[云研究探针](../scripts/smoke.py)、[真实业务探针](../scripts/cloud_business_acceptance.py)。
+- **证据：**[验证记录](VERIFICATION.md) 最后发布章节；24 项发布后公网只读检查。
+- **状态与未完成：**服务实际运行，获批案例已产生真实模型待审报告；这仍不等于研究员已认可结论或公司正式放行。后续文档提交不代表运行版本已更新。
+
+### Q07：Railway 与 GitHub 认证失败怎么办
+
+- **用户报告的原始报错：**`Error authenticating with GitHub`。
+- **方案：**将该部署路径记为阻断，不把认证失败或未完成流程写成成功上线；最终采用已经验证的 Render/Neon 路径。
+- **代码与配置：**[当前免费部署配置](../deploy/render-free.yaml)、[部署说明](RENDER_FREE.md)。
+- **证据：**会话中的用户报错和后续实际 Render 验证属于不同记录；当前没有能证明 Railway OAuth 根因的技术诊断证据。
+- **状态与未完成：**不能声称 Railway 的 GitHub 认证问题已修复，也不猜测是账号、Cookie 或权限设置导致。新建私有 GitHub 仓库是后续源码交付任务，不自动解决该历史报错。
+
+## Agent 边界与财务正确性
+
+### Q08：哪些逻辑写死，哪些由模型决定；怎样区别于普通 workflow
+
+- **问题归纳：**需要知道模型真实参与什么、连续工具调用怎样受控，以及执行途中如何调整路径。
+- **方案：**代码锁定公司、日期、财务输入、问题模板和必查主题；模型在允许主题中选择下一步，并对已有证据给暂定定性观察。异常触发补查，失败触发受限重规划；当前最多六次研究补查、两次重规划、两次人工修订。
+- **代码：**[planner.py](../src/fundamentals/planner.py)、[graph.py](../src/fundamentals/graph.py)、[assessor.py](../src/fundamentals/assessor.py)。
+- **证据：**[规划器测试](../tests/test_planner.py)、[图测试](../tests/test_graph.py)；真实 A/B 中主题顺序确实不同。
+- **状态与未完成：**模型可以调整允许范围内的补查顺序，不能自由改身份、财务假设或发明工具；没有实现任意模板切换、自主投资决策或多 persona 预测群。
+
+### Q09：工具参数格式不正确、JSON 多字段或空响应怎么办
+
+- **问题归纳：**模型可能输出格式错误、缺字段、添加未定义字段，或供应商返回空内容/截断内容。
+- **方案：**工具与模型输出均通过本地 Pydantic/JSON 约束；拒绝未定义字段、非法类型、非有限数值和无效结构。模型结构重试有上限，最终失败显式呈现。
+- **代码：**[tools.py](../src/fundamentals/tools.py)、[model_protocol.py](../src/fundamentals/model_protocol.py)、[planner.py](../src/fundamentals/planner.py)、[assessor.py](../src/fundamentals/assessor.py)。
+- **证据：**[工具测试](../tests/test_tools.py)、[模型协议测试](../tests/test_model_protocol.py)、[解读器测试](../tests/test_assessor.py)。
+- **状态与未完成：**格式门禁已实现；合法 JSON 仍可能业务错误，所以不能只有 schema 校验。
+
+### Q10：格式正确，但单位、期间、合并口径或计算逻辑错误怎么办
+
+- **问题归纳：**需要防止元/万元混用、累计数当单季度、期末数代替平均余额、预测当实际，以及用缺项凑完整表格。
+- **方案：**每个事实附币种、scale、期间、basis、scope、available_at 和来源；平均存量要求精确期初期末；未知口径阻断；重复矛盾、报表不平和币种不匹配阻断；缺项保持 unavailable。
+- **代码：**[finance.py](../src/fundamentals/finance.py)、[财务方法](FINANCIAL_METHODS.md)。
+- **证据：**[财务测试](../tests/test_finance.py)；首份获批真实摘要因未知口径在模型调用前阻断，后续使用明确口径官方来源另建数据集，未修改原摘要口径来“过关”。
+- **状态与未完成：**能拒绝这些已定义错误；源数值与原披露逐项核对仍需明确流程，不能保证穷尽所有业务语义。
+
+### Q11：模型算数、估值假设或输出润色会不会污染结果
+
+- **问题归纳：**避免模型换单位、舍入、编造同业或隐含生成 DCF 参数。
+- **方案：**财务运算及结果组装由 Decimal 和代码执行；DCF 必须显式给 FCFF/FCFE、匹配折现率和权益桥接；CFO-capex 明确为非 FCFF 的代理指标。
+- **代码：**[finance.py](../src/fundamentals/finance.py)、[graph.py](../src/fundamentals/graph.py)、[assessor.py](../src/fundamentals/assessor.py)。
+- **证据：**[DCF 与期间测试](../tests/test_finance.py)；真实样本未请求 DCF，输出不虚构估值。
+- **状态与未完成：**当前公式可以独立验算；不自动抓同业倍数、不证明假设合理，也不以语言模型生成目标价。
+
+### Q12：模型调用不存在的工具怎么办
+
+- **问题归纳：**工具名幻觉、未注册操作或连续调用越过允许路径怎么办。
+- **方案：**执行只经注册表；校验已登记名称、参数、权限、超时与返回结构。主题到检索动作的映射由代码持有，模型不能发任意工具请求。
+- **代码：**[tools.py](../src/fundamentals/tools.py)、[graph.py](../src/fundamentals/graph.py)。
+- **证据：**[工具测试](../tests/test_tools.py)、[企业对抗测试](../tests/test_enterprise_adversarial.py)。
+- **状态与未完成：**未知工具不会被执行；未来新增有外部写入副作用的工具仍须独立设计权限、幂等和补偿。
+
+### Q13：越权、来源提示注入或反馈中的密钥会不会被执行/外发
+
+- **问题归纳：**用户、模型或资料正文不能借改参数访问其他人资料；反馈中的凭证不能被直接送给模型。
+- **方案：**身份由服务端注册和签名提供，正文不能覆盖；资料指令是不可信数据。已认证 JSON 保存前及模型 HTTP 发送前检查已识别凭证/权限材料，拒绝时返回固定错误。
+- **代码：**[security.py](../src/fundamentals/security.py)、[api.py](../src/fundamentals/api.py)、[context.py](../src/fundamentals/context.py)、[Java 网关](../java-gateway/src/main/java/)。
+- **证据：**[安全 API 测试](../tests/test_security_api.py)、[企业对抗测试](../tests/test_enterprise_adversarial.py)；合成凭证命中时验证零模型网络调用。
+- **状态与未完成：**已实现模式和权限门禁；不是完整 DLP，不能识别任意形式秘密，也不能替公司自动脱敏或审批资料。
+
+### Q14：部分工具失败、审计失败和超时怎么办
+
+- **问题归纳：**某分支失败不能让错误继续级联，也不能把部分成功伪装成全部成功。
+- **方案：**核心财务失败阻断；可选检索或模型失败保留已验证数字并标明缺口。审计仍是强制门禁。受限 CPU 下曾出现审计确认超过五秒而数据库随后落库的现象，图将确认等待改为有界三十秒并记录安全错误分类。
+- **代码：**[tools.py](../src/fundamentals/tools.py)、[graph.py](../src/fundamentals/graph.py)、[worker.py](../src/fundamentals/worker.py)。
+- **证据：**[工具回归](../tests/test_tools.py)、[图回归](../tests/test_graph.py)、[容量失败与修复记录](CAPACITY.md)。
+- **状态与未完成：**修复后两轮严格检查通过；旧失败仍保留。超时不等于远端或后台线程未执行，不能宣称所有间歇故障已被穷尽或取消具有任意副作用回滚能力。
+
+## 上下文、检索与协作
+
+### Q15：长上下文怎样压缩，关键约束会不会丢失
+
+- **问题归纳：**长历史、长报告、多轮补查之后，需要保留公司、日期、口径、假设、反馈与未解冲突。
+- **方案：**固定字段完整保留；引用按分数整条选择；历史只保存动作、状态、引用，失败优先。默认预算按序列化 UTF-8 字节计 6,000 单位，最多八段、每段千字符、十二项历史；固定部分超预算则报错。
+- **代码：**[context.py](../src/fundamentals/context.py)、[上下文说明](CONTEXT.md)。
+- **证据：**[上下文测试](../tests/test_context.py) 使用两千项历史、超长假设、冲突及证据排除；真实两报告均记录历史十四项压成十二项、预算值 5,995、四段证据全保留。
+- **状态与未完成：**这是确定性选择和结构化压缩，不是模型摘要；字节预算不是供应商 token。尚未用完整长年报证明语义信息损失率，不能宣称一个未测量的压缩提升比例。
+
+### Q16：压缩真的送进模型，还是只在日志里记录
+
+- **问题归纳：**需要实际调用链证据，不能只展示一个压缩模块。
+- **方案：**图从可信研究快照构建 ContextPacket，传给 assessor；再次验证预算和引用后，将 payload 序列化进实际 user message。规划器另用较小的主题/异常标签上下文。
+- **代码：**[graph.py](../src/fundamentals/graph.py)、[assessor.py](../src/fundamentals/assessor.py)、[planner.py](../src/fundamentals/planner.py)。
+- **证据：**[assessor 测试](../tests/test_assessor.py) 断言 HTTP 请求正文等于传入 packet，并验证高精度固定假设未被改写；真实模型报告保存 context_summary 和实际 usage。
+- **状态与未完成：**压缩确实进入定性模型请求；预算不包含额外 system prompt、schema 与重试消息，不能当作完整请求长度保证。
+
+### Q17：结构化检索怎么做，如何避免找错公司或资料
+
+- **问题归纳：**检索应限定公司、分析日、文档类型和来源位置，而非无限制搜材料。
+- **方案：**先筛公司、可见日期和版本，再按词法 BM25 排序；按页与段落保留定位、内容哈希和引用 ID；已验证片段才能进入模型。
+- **优势与取舍：**结构化检索先缩小资料候选范围，降低跨公司、未来资料和过期版本混入的机会；上下文压缩再减少重复历史和超预算输入。两者分别解决“选哪些资料”和“怎样装入请求”，不把减少输入直接等同质量提升。
+- **代码：**[retrieval.py](../src/fundamentals/retrieval.py)、[graph.py](../src/fundamentals/graph.py)。
+- **证据：**[检索测试](../tests/test_retrieval.py)、[图测试](../tests/test_graph.py)。
+- **状态与未完成：**未使用向量数据库或语义重排。上游窗口是千字符、百字符重叠，可能在句中分块；“完整引用”指完整检索片段，不代表整段论证完整或证据语义充分。
+
+### Q18：新旧文档冲突怎么办
+
+- **问题归纳：**新文件不能只因日期较晚就静默覆盖旧文件，模型也不能强行圆场。
+- **方案：**同逻辑文档、同版本但不同哈希产生结构阻断；只有明确、合法的 supersedes 才替代；未来可见文件排除，旧快照及替代链保留；未解冲突进入固定上下文。
+- **代码：**[retrieval.py](../src/fundamentals/retrieval.py)、[context.py](../src/fundamentals/context.py)、[graph.py](../src/fundamentals/graph.py)。
+- **证据：**[版本与替代测试](../tests/test_retrieval.py)、[冲突固定字段测试](../tests/test_context.py)。
+- **状态与未完成：**结构冲突可强制处理；无法自动穷尽不同资料间全部自然语言矛盾。模型的潜在冲突提示须带两处引用，仍待研究员判断。
+
+### Q19：个人历史或记忆会不会串到其他用户
+
+- **问题归纳：**同一公司、同一团队甚至同一上传内容，都不应默认共享私人资料和研究历史。
+- **方案：**资源、任务、实验样本与检查点绑定 tenant、subject、研究快照；恢复前重新核对权限。相同内容不等于相同授权。
+- **代码：**[storage.py](../src/fundamentals/storage.py)、[security.py](../src/fundamentals/security.py)、[worker.py](../src/fundamentals/worker.py)。
+- **证据：**[个人隔离测试](../tests/test_private_work.py)、[云隔离脚本](../scripts/cloud_isolation_smoke.py)、公网双身份隔离记录。
+- **状态与未完成：**当前“记忆”是授权资源和任务状态，不是跨员工共享长期模型记忆；未接公司 SSO/岗位目录，不宣称自动入离职同步。
+
+### Q20：多个 Agent 或重复点击会不会执行两次
+
+- **问题归纳：**并发提交、超时重放、worker 重启和过期执行者不能重复生成同一人的同一任务结果。
+- **方案：**work key 包含身份、标准化研究输入、策略及政策版本；数据库原子领取、会话锁、租约和 fencing 控制执行与提交。A/B 的两个策略有意形成不同任务，不误归并。
+- **代码：**[storage.py](../src/fundamentals/storage.py)、[worker.py](../src/fundamentals/worker.py)、[experiment_service.py](../src/fundamentals/experiment_service.py)。
+- **证据：**[去重测试](../tests/test_private_work.py)、[存储测试](../tests/test_storage.py)、真实 PostgreSQL 并发探针、严格容量重放检查。
+- **状态与未完成：**覆盖本系统研究任务去重；不承诺任何外部写工具都 exactly-once，也不保证已发送模型请求在进程崩溃后不会产生未知费用。
+
+### Q21：工具链能否追溯、重放和定位问题
+
+- **问题归纳：**要能查清规划、来源、工具、模型与人工操作，不能只看最终自然语言结论。
+- **方案：**保存研究快照、工具状态、引用、模型用量、人工修订及审计链；错误分类不回传原始敏感异常。模型输出在各执行边界再次校验。
+- **代码：**[tools.py](../src/fundamentals/tools.py)、[storage.py](../src/fundamentals/storage.py)、[graph.py](../src/fundamentals/graph.py)、[model_usage.py](../src/fundamentals/model_usage.py)。
+- **证据：**[工具测试](../tests/test_tools.py)、[存储测试](../tests/test_storage.py)、[实际恢复说明](BACKUP_RECOVERY.md)。
+- **状态与未完成：**可验证应用审计序列及快照；不把应用哈希链说成外部不可篡改存储、监管认证或完整服务商账务流水。
+
+## 模型、成本与 A/B
+
+### Q22：明确使用 DeepSeek，并且要实际模型而不是规则演示
+
+- **问题归纳：**停止此前 OpenAI 配置流程，切换 DeepSeek 并验证真实调用。
+- **方案：**可信端点配置选择 DeepSeek 方言：JSON object 请求、合法 JSON 示例、显式 token 上限与关闭思考；仍由本地 schema、主题与引用门禁判定是否可用。
+- **代码：**[model_protocol.py](../src/fundamentals/model_protocol.py)、[config.py](../src/fundamentals/config.py)、[planner.py](../src/fundamentals/planner.py)、[assessor.py](../src/fundamentals/assessor.py)。
+- **证据：**[协议测试](../tests/test_model_protocol.py)、真实 DeepSeek 与云研究记录。
+- **状态与未完成：**真实调用已完成；错误、超时、畸形回答或规则回退不冒充成功。不会因失败偷偷换供应商；更换模型或资料外发目的地须重新核对授权。
+
+### Q23：模型成本怎样计量和限制，未知用量是不是零
+
+- **问题归纳：**托管免费不代表模型免费；需要看到真实 token、尝试次数和个人/企业额度。
+- **方案：**严格验证供应商返回 usage，按组件与修订汇总；缺失或无效记录标 partial/unavailable。每次 HTTP 尝试前持久预留调用额度，包括重试；额度拒绝保持拒绝，不靠降低断言过关。
+- **代码：**[model_usage.py](../src/fundamentals/model_usage.py)、[governance.py](../src/fundamentals/governance.py)、[storage.py](../src/fundamentals/storage.py)。
+- **证据：**[用量测试](../tests/test_model_usage.py)、[治理测试](../tests/test_governance.py)、线上 usage 与额度记录。
+- **状态与未完成：**未知不是零，partial 合计是已知下限；进程崩溃可能漏记 usage，额度预留可能保守多计。未配置有版本的计费规则，不估算金额，也不声称与供应商账单完全一致。
+
+### Q24：如何优化 Agent，A/B 实际比较什么
+
+- **问题归纳：**优化必须可测，不能单凭换 prompt、增加 Agent 或感觉更好。
+- **方案：**A 为 baseline；B 在相同门禁下优先不同逻辑来源，并让规划器优先补查目前没有词匹配支持的必查主题。财务计算、上下文预算、引用校验相同。
+- **代码：**[strategies.py](../src/fundamentals/strategies.py)、[retrieval.py](../src/fundamentals/retrieval.py)、[planner.py](../src/fundamentals/planner.py)、[实验服务](../src/fundamentals/experiment_service.py)。
+- **证据：**[A/B 说明](AB_EVALUATION.md)、[实验测试](../tests/test_experiments.py)、[实验服务测试](../tests/test_experiment_service.py)。
+- **状态与未完成：**B 的词匹配不是语义验证，也不免除必查主题。当前 A/B 不是压缩算法对比；不能宣称大模型已被微调或自动学习了历史反馈。
+
+### Q25：真实 A/B 跑了吗，哪个更好
+
+- **问题归纳：**合成接口测试不能代替真实业务样本，需要看到真实模型和可解释的差异。
+- **方案：**对同一人、同一授权财务快照建立 personal paired；tenant online 另按用户稳定分桶。配置冻结，不能由请求随意覆盖策略；评分与报告修订绑定。
+- **代码：**[experiment_service.py](../src/fundamentals/experiment_service.py)、[真实业务脚本](../scripts/cloud_business_acceptance.py)。
+- **证据：**官方真实案例两组均为待审：每份 14 项可用指标经独立 oracle 校验、4 条引用、5 次实际模型调用；A 为 4,671 token，B 为 4,978 token。没有提交真人批准或质量评分。
+- **状态与未完成：**不能判胜。单个配对、相同四段选定证据和 token 差异不证明质量提升；AI 内容复核不是研究员评价，也不是盲评。个人工作台隐藏显式策略标签，但普通任务仍可查看策略，不宣称严格双盲。
+
+## 企业使用、真实资料与运维
+
+### Q26：公司批准的脱敏真实样本能否使用
+
+- **问题归纳：**只允许公司批准、已脱敏的具体材料存当前 Render/Neon，并将必要片段发 DeepSeek；每次由本人确认。
+- **方案：**默认仍为 synthetic_only。真实资料要求环境开关、approved_sanitized_only 政策、逐次上传确认和资源所有者批准记录同时成立；数据政策进入执行快照，变化后不复用旧政策任务。
+- **代码：**[config.py](../src/fundamentals/config.py)、[上传 API](../src/fundamentals/api.py)、[storage.py](../src/fundamentals/storage.py)。
+- **证据：**[数据批准测试](../tests/test_data_approvals.py)、真实上传门禁与跨用户核验。
+- **状态与未完成：**会话已批准具体券商历史摘要，以及两份 KIOXIA 官方年报的选定历史事实和必要短摘录；没有授权整份网盘或任意内部材料。未上传原 PDF、水印身份或本机映射；本仓库也不包含真实选段。系统不会自动完成公司审批或脱敏。
+
+### Q27：遇到真实样本数据缺口时怎么解决
+
+- **问题归纳：**不能为了展示成功，猜测合并口径、把预测当 actual，或从别表挪用定义。
+- **方案：**首份未知范围摘要原样保留 unknown 并阻断；后来经新授权选择官方明确合并的历史表，独立构建财务输入与精确数值 oracle。现金资本开支定义、集团利润/权益口径及缺项明确列出。
+- **代码：**[finance.py](../src/fundamentals/finance.py)、[真实业务校验脚本](../scripts/cloud_business_acceptance.py)、[脚本对抗测试](../tests/test_cloud_business_acceptance.py)。
+- **证据：**本地 27 项来源检查、23 个事实、14 项 Fraction 预期值通过；云报告同样通过所选 oracle。本文不复制真实财务数值或原文。
+- **状态与未完成：**得到可审校底稿；英文年报选段包含明确标注的编制者概述，不是模型独立读懂完整年报。研究员仍须核对原始材料与模型解释。
+
+### Q28：支持十人、最多两个研究任务并发吗
+
+- **问题归纳：**目标是十位使用者、两个研究执行槽，不能混淆在线人数、排队和正在执行数量。
+- **方案：**数据库全局执行租约限制并发，worker 配置只允许一或二；用户和任务仍独立隔离，超额任务排队。
+- **代码：**[storage.py](../src/fundamentals/storage.py)、[worker.py](../src/fundamentals/worker.py)、[容量探针](../tests/free_capacity_probe.py)。
+- **证据：**512 MiB/0.1 CPU 修复镜像连续两轮严格验证，每轮十个独立任务；全部工具成功，两轮合计二十次重放归并、二十次跨用户拒绝，审计重建峰值均为二。真实模型配对另观察到两个任务 running。
+- **状态与未完成：**这是有界环境证据，不是十人长期云端并发 SLA。严格容量测试零模型调用；真实双任务观察不是原子数据库压力测试，也不能外推持续模型延迟、更多资料或更多用户。
+
+### Q29：要不要给现有账号管理员权限
+
+- **用户决定归纳：**不授予现有试点负责人账号新增管理员治理权限。
+- **方案：**保留治理与告警实现，但尊重当前身份配置；运行时只允许收窄已注册权限或暂停账号，不让模型或普通用户提权。
+- **代码：**[governance.py](../src/fundamentals/governance.py)、[管理 API](../src/fundamentals/api.py)、[管理界面](../java-gateway/src/main/resources/static/app.js)。
+- **证据：**[治理测试](../tests/test_governance.py)、[管理测试](../tests/test_access_admin.py)；现有线上身份访问三个管理 GET 均返回 403。
+- **状态与未完成：**功能存在不等于当前用户有管理入口。公司管理员责任人和真实员工令牌发放、轮换、离职演练尚需明确；不会为演示自行增权。
+
+### Q30：备份恢复是否真正做过
+
+- **问题归纳：**数据库不能只依靠服务还在运行，需验证可恢复，同时不破坏生产源库。
+- **方案：**操作员显式触发 PostgreSQL 加密备份；使用独立密钥和认证完整性校验；只向隔离空库恢复，检查数据摘要、所有者、审计与检查点。
+- **代码：**[backup.py](../src/fundamentals/backup.py)、[备份 CLI](../scripts/backup_database.py)、[恢复演练](../scripts/rehearse_backup.py)。
+- **证据：**[备份测试](../tests/test_backup.py)、[恢复记录](BACKUP_RECOVERY.md)、验证记录中的真实专用云库备份与独立空库恢复。
+- **状态与未完成：**实际演练已完成且未破坏生产源库；尚未形成定时异地留存、轮换责任、持续生产切换或公司 RPO/RTO 承诺。密文与密钥均不入源码仓库。
+
+### Q31：告警、额度、故障处置能否日常使用
+
+- **问题归纳：**要能看到执行器、排队、租约、容量和额度异常，并记录处理结果。
+- **方案：**管理员主动刷新时生成租户聚合观测；告警可确认，条件消失后解决，复发重新打开。近期更新的报告失败解释数量按实际统计口径说明，不称作对应时段模型调用失败次数。
+- **代码：**[operations.py](../src/fundamentals/operations.py)、[治理模块](../src/fundamentals/governance.py)、[运维说明](OPERATIONS.md)。
+- **证据：**[运维测试](../tests/test_operations.py)、[治理测试](../tests/test_governance.py)。
+- **状态与未完成：**当前在线身份没有管理员入口；页面刷新收件箱不是全天外部监控，休眠/服务不可达时无法自行告警。没有配置邮件、短信、值班通知或连续保障承诺。
+
+### Q32：这到底能否作为企业正式生产系统
+
+- **问题归纳：**用户多次质疑“企业可用”与“已上线”是否只是工程完成，需要实质验收。
+- **方案：**把工程门禁、真实材料流程、模型输出质量、负载表现、身份责任与持续运维分别验收；保留失败和缺口，不用测试数量代替业务签字。
+- **代码与清单：**[企业验收矩阵](ENTERPRISE_ACCEPTANCE.md)、[v4 实现说明](V4_IMPLEMENTATION.md)、[验证记录](VERIFICATION.md)。
+- **证据：**工程回归、公网服务、获批真实模型配对、有界容量与一次实际备份恢复已具备各自记录。
+- **状态与未完成：**当前是获批样本的受控使用。研究员质量签批、真实问题集 A/B 评价、跨时段持续负载、公司响应/恢复目标、管理员责任及持续灾备仍未完成，不宣称正式企业生产已全面验收。
+
+### Q33：将代码和问过的问题放到新的私有 GitHub 仓库
+
+- **问题归纳：**新建私有源码仓库，把本会话提出的问题、实际方案、证据与剩余工作一并保存。
+- **方案：**本文作为问题索引；提交应用、测试、部署模板和说明，排除凭证、环境文件、真实资料、原始机器输出和本机运行附件。私有性仍须由仓库创建结果确认，不能只凭目录名称。
+- **代码与交付规则：**[源码打包脚本](../scripts/package_source.py)、[忽略规则](../.gitignore)、本文及 [README](../README.md)。
+- **证据：**新的私有仓库已由实际 GitHub 创建操作确认；推送结果另以仓库交接记录确认，不能把本文生成视为推送成功。
+- **状态与未完成：**本文已准备好随私有源码交接；推送与运行版本的关系见 [仓库交接说明](REPOSITORY_HANDOFF.md)。源码推送不会自动表示部署已更新，也不包含替用户批准真实报告或评分的操作。
+
+## 后续维护方式
+
+新问题沿用编号追加，状态改变时附对应部署或测试记录；历史失败不删除。问题归纳、实现事实、自动技术验收和研究员判断分别保存。对真实研究的“批准”与“评分”只能由获得权限的实际研究员作出，缺失状态保持缺失。

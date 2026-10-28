@@ -1,0 +1,53 @@
+# FREE HOSTING / METERED MODEL API. Reviewed 2026-10-28.
+# Use a Hobby workspace without a payment method; see docs/RENDER_FREE.md.
+# Free services can incur bandwidth/build charges if a payment method exists.
+# No Render database, paid worker, private service, persistent disk or pre-deploy hook.
+# Repository root: fundamentals-agent/. Never embed secrets or real research.
+services:
+  - name: chenxi-fundamentals-free
+    type: web
+    runtime: docker
+    region: singapore
+    plan: free
+    rootDir: .
+    dockerfilePath: ./deploy/Dockerfile.free
+    dockerContext: .
+    autoDeployTrigger: "off"
+    numInstances: 1
+    healthCheckPath: /health
+    # The image supervisor owns migration/startup and exposes only Java publicly.
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: SERVER_PORT
+        value: "10000"
+      - key: PYTHON_URL
+        value: http://127.0.0.1:8000
+      - key: APP_ENV
+        value: production
+      - key: ALLOW_REAL_DATA
+        value: "false"
+      # Enable only after company-approved sanitized scope and destinations are confirmed.
+      - key: REAL_DATA_POLICY
+        value: synthetic_only
+      - key: INLINE_WORKER
+        value: "true"
+      - key: WORKER_CONCURRENCY
+        value: "2"
+      - key: PGSSLMODE
+        value: require
+      # Neon Free DIRECT PostgreSQL URL, not a -pooler hostname. Preserve SSL parameters.
+      - key: DATABASE_URL
+        sync: false
+      - key: SERVICE_SECRET
+        generateValue: true
+      - key: PRINCIPALS_JSON
+        sync: false
+      - key: CLIENTS_JSON
+        sync: false
+      - key: MODEL_BASE_URL
+        value: https://api.deepseek.com
+      - key: MODEL_NAME
+        value: deepseek-flash
+      - key: MODEL_API_KEY
+        sync: false
