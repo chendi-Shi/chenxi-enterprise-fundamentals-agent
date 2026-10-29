@@ -39,7 +39,7 @@
   "java-gateway/src/main/java/com/anatole/research/GatewaySecurity.java": "aabf613274923369407805e63e2fcf893e0f45b6685e6b92a471b5617bb8d77d",
   "java-gateway/src/main/java/com/anatole/research/RoutePolicy.java": "f05392dc116e46305632f4ea2777500a32f6da0e565b61bb09394a4485489bc0",
   "java-gateway/src/main/resources/application.properties": "f6aabff7fd1d5efe17ed2d33bc538616fa0551e2bb42c4573f566bfce2514a69",
-  "java-gateway/src/main/resources/static/app.js": "ace7e509ba350f9df3674bf06e77cfffd779475ac93004517aa30d0042d1819e",
+  "java-gateway/src/main/resources/static/app.js": "d362dcea44d9b40a96f23a35b52aeedf4a5461076e2c21f602107f8320ad7804",
   "java-gateway/src/main/resources/static/examples/docs.json": "b0e13ef7d2fb8aec7b4d503dc399137d0301d217278955dedef3c3a084841f18",
   "java-gateway/src/main/resources/static/examples/financials-template.csv": "ddb48e536837cb0f96cc8fc4b00571d8d7ba533c0afe678ae3fc858d01194be7",
   "java-gateway/src/main/resources/static/examples/financials.json": "ec0378e741feee517fdcd482541a120b6ded200a98b406492e8e23b15a640853",

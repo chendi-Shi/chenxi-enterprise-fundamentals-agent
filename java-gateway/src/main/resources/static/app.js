@@ -26,7 +26,9 @@
     const timeout = setTimeout(() => controller.abort(), 25000);
     try {
       const response = await fetch("/api" + path, {method, headers:{Authorization:"Bearer " + credential,"Content-Type":"application/json",...extra}, body:body === undefined ? undefined : JSON.stringify(body), signal:controller.signal});
-      const result = await response.json().catch(() => ({}));
+      let result;
+      try { result = await response.json(); }
+      catch { throw new Error("服务响应未能完整读取，请刷新核对任务状态；已提交的操作请勿直接重复提交。"); }
       if (!isCurrent(stamp)) { const error = new Error("会话已变更"); error.silent = true; throw error; }
       if (!response.ok) {
         const budgetMessages = {subject_research_daily_budget_exceeded:"本人今日新研究任务额度已用尽。配对实验需要两个名额，历史任务也计入；额度按 UTC 日期重置。",tenant_research_daily_budget_exceeded:"企业今日研究任务额度已用尽，请联系服务负责人。",subject_model_daily_budget_exceeded:"本人今日模型请求额度已用尽，重试也计入额度。",tenant_model_daily_budget_exceeded:"企业今日模型请求额度已用尽。",subject_source_storage_budget_exceeded:"本人源资料容量已达上限。",tenant_source_storage_budget_exceeded:"企业源资料容量已达上限。"};
@@ -110,7 +112,9 @@
     box.append(node("p", docs.length ? "最多选择 20 份；创建任务时固定来源快照。" : "未选择文档时，仅能生成财务计算底板。", "muted small"));
   }
   async function refreshRuns() {
-    const rows = await api("/runs"), box = $("runs"); box.replaceChildren();
+    const rows = await api("/runs");
+    if (!Array.isArray(rows)) throw new Error("任务列表响应格式异常，已保留当前显示；请稍后刷新核对。");
+    const box = $("runs"); box.replaceChildren();
     for (const row of rows) { const button = node("button", undefined, "run" + (row.id === activeRun?.id ? " active" : "")); button.append(node("strong", row.company_id || "研究任务"), statusPill(row.status), node("small", row.question || row.id.slice(0,8))); button.addEventListener("click", () => busy(button, () => loadRun(row.id))); box.append(button); }
     if (!rows.length) box.append(node("p", "还没有研究任务", "muted"));
     if (runTarget || activeRun) await loadRun(runTarget || activeRun.id);
