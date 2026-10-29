@@ -6,13 +6,16 @@ import pytest
 from pydantic import ValidationError
 
 from fundamentals.retrieval import (
+    MAX_CANDIDATE_CHUNKS,
     DocumentError,
+    RetrievalLimitError,
     SourceDocument,
     document_digest,
     parse_document,
     resolve_document_versions,
     retrieve,
     validate_evidence,
+    validate_retrieval_budget,
 )
 
 
@@ -318,3 +321,92 @@ def test_newer_version_cannot_silently_hide_ambiguous_sources():
     assert {item["id"] for item in resolved["active_documents"]} == {"one", "two", "new"}
     assert resolved["archived_documents"] == []
     assert "ambiguous_same_version" in {item["code"] for item in resolved["conflicts"]}
+
+
+@pytest.mark.parametrize("operation", ["retrieve", "gate", "preflight"])
+def test_legal_byte_sized_paragraph_amplification_fails_with_fixed_code_and_bounded_memory(operation):
+    import tracemalloc
+
+    docs = [resource("cash\n\n" * 30_000, identifier=f"doc-{i}") for i in range(4)]
+    assert all(len(doc["payload"]["text"].encode()) == 180_000 for doc in docs)
+    assert len(json.dumps(docs).encode()) < 1_000_000
+    before = document_digest({"documents": docs})
+    tracemalloc.start()
+    try:
+        with pytest.raises(RetrievalLimitError) as failure:
+            if operation == "retrieve":
+                # Even top one must not return a misleading prefix of a corpus.
+                retrieve(docs, "ACME", date(2025, 5, 1), "cash", limit=1)
+            elif operation == "gate":
+                validate_evidence([], docs, "ACME", date(2025, 5, 1))
+            else:
+                validate_retrieval_budget(docs, "ACME", date(2025, 5, 1))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert str(failure.value) == failure.value.error_code == "RETRIEVAL_CHUNK_LIMIT_EXCEEDED"
+    # This bound covers additional Python allocations, not total process RSS.
+    # The previous full-corpus materialization uses hundreds of MiB.
+    assert peak < 16 * 1024 * 1024
+    assert document_digest({"documents": docs}) == before
+
+
+def test_chunk_budget_is_global_and_exact_boundary_keeps_original_bm25_scores():
+    import math
+
+    half = MAX_CANDIDATE_CHUNKS // 2
+    docs = [resource("cash\n\n" * half, identifier=f"doc-{i}") for i in range(2)]
+    assert validate_retrieval_budget(docs, "ACME", date(2025, 5, 1)) == MAX_CANDIDATE_CHUNKS
+    hits = retrieve(docs, "ACME", date(2025, 5, 1), "cash", limit=5)
+    expected_score = round(math.log(1 + 0.5 / (MAX_CANDIDATE_CHUNKS + 0.5)), 8)
+    assert len(hits) == 5
+    assert all(hit["score"] == expected_score for hit in hits)
+    assert validate_evidence(hits, docs, "ACME", date(2025, 5, 1)) == []
+    docs.append(resource("cash", identifier="last-document"))
+    with pytest.raises(RetrievalLimitError):
+        retrieve(docs, "ACME", date(2025, 5, 1), "cash")
+
+
+def test_all_snapshot_hashes_are_checked_before_overflow_can_hide_later_tampering():
+    docs = [resource("cash\n\n" * (MAX_CANDIDATE_CHUNKS + 1)), resource(identifier="last")]
+    docs[-1]["payload"]["text"] += " changed snapshot"
+    with pytest.raises(DocumentError, match="hash"):
+        retrieve(docs, "ACME", date(2025, 5, 1), "cash")
+
+
+def test_budget_uses_full_version_resolution_without_archived_future_or_foreign_sources():
+    large = "cash\n\n" * (MAX_CANDIDATE_CHUNKS + 1)
+    docs = [
+        versioned("old", 1, text=large),
+        versioned("new", 2, "2025-04-02", ["old"], text="cash current source"),
+        resource(large, company="OTHER", identifier="foreign"),
+        resource(large, available="2026-01-01", identifier="future"),
+    ]
+    assert validate_retrieval_budget(docs, "ACME", date(2025, 5, 1)) == 1
+    assert [hit["doc_id"] for hit in retrieve(docs, "ACME", date(2025, 5, 1), "cash")] == ["new"]
+    # Historical analysis must still inspect the older active version.
+    with pytest.raises(RetrievalLimitError):
+        retrieve(docs, "ACME", date(2025, 4, 1), "cash")
+
+
+def test_ambiguous_large_version_is_not_hidden_to_fit_budget():
+    docs = [
+        versioned("old", 1, text="cash\n\n" * (MAX_CANDIDATE_CHUNKS + 1)),
+        versioned("contradiction", 1, text="Gross margin declined."),
+        versioned("new", 2, "2025-04-02", ["old"], text="Gross margin improved."),
+    ]
+    resolution = resolve_document_versions(docs, "ACME", date(2025, 5, 1))
+    assert "ambiguous_same_version" in {item["code"] for item in resolution["conflicts"]}
+    assert {item["id"] for item in resolution["active_documents"]} == {"old", "contradiction", "new"}
+    assert resolution["archived_documents"] == []
+    with pytest.raises(RetrievalLimitError):
+        validate_retrieval_budget(docs, "ACME", date(2025, 5, 1))
+
+
+def test_optional_type_and_zero_match_filters_cannot_bypass_active_corpus_bound():
+    docs = [
+        versioned("large", 1, text="cash\n\n" * (MAX_CANDIDATE_CHUNKS + 1)),
+        versioned("small", 1, logical="call", text="margin", document_type="transcript"),
+    ]
+    with pytest.raises(RetrievalLimitError):
+        retrieve(docs, "ACME", date(2025, 5, 1), "unmatched", document_types=["transcript"])

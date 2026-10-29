@@ -12,6 +12,7 @@ import json
 import math
 import re
 from collections import Counter
+from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal
@@ -27,10 +28,23 @@ MAX_PAGES = 1_000
 # after verification.
 CHUNK_CHARS = 1_000
 CHUNK_OVERLAP = 100
+# Applies to the whole active company/PIT corpus, before optional type/query
+# filters. A legal byte-sized upload can otherwise contain hundreds of thousands
+# of short paragraphs and amplify into unbounded dictionaries and token counters.
+MAX_CANDIDATE_CHUNKS = 4_000
 
 
 class DocumentError(ValueError):
     """An upload cannot be accepted as a bounded source document."""
+
+
+class RetrievalLimitError(DocumentError):
+    """A fixed, content-free failure; never return a partial ranked corpus."""
+
+    error_code = "RETRIEVAL_CHUNK_LIMIT_EXCEEDED"
+
+    def __init__(self):
+        super().__init__(self.error_code)
 
 
 class SourceDocument(BaseModel):
@@ -323,10 +337,11 @@ def resolve_document_versions(
     }
 
 
-def _chunks(resource: dict[str, Any], document: SourceDocument, digest: str) -> list[dict[str, Any]]:
-    chunks: list[dict[str, Any]] = []
+def _chunks(
+    resource: dict[str, Any], document: SourceDocument, digest: str
+) -> Iterator[dict[str, Any]]:
     for page_number, page in enumerate(document.pages or [document.text], start=1):
-        paragraphs = list(re.finditer(r"\S[\s\S]*?(?=\r?\n[ \t]*\r?\n|\Z)", page))
+        paragraphs = re.finditer(r"\S[\s\S]*?(?=\r?\n[ \t]*\r?\n|\Z)", page)
         for paragraph_number, match in enumerate(paragraphs, start=1):
             paragraph = match.group(0)
             for offset in range(0, len(paragraph), CHUNK_CHARS - CHUNK_OVERLAP):
@@ -342,27 +357,48 @@ def _chunks(resource: dict[str, Any], document: SourceDocument, digest: str) -> 
                     else f"paragraph {paragraph_number}, chars {start}:{end}"
                 )
                 chunk_hash = hashlib.sha256(f"{digest}:{page_number}:{start}:{end}".encode()).hexdigest()
-                chunks.append(
-                    {
-                        "doc_id": resource["id"],
-                        "chunk_id": chunk_hash,
-                        "quote": quote,
-                        "locator": locator,
-                        "available_at": document.available_at.isoformat(),
-                        "sha256": digest,
-                        "content_hash": digest,
-                        "company_id": document.company_id,
-                        "title": document.title,
-                        "source_uri": document.source_uri,
-                        "synthetic": document.synthetic,
-                        "logical_document_id": document.logical_document_id,
-                        "version": document.version,
-                        "document_type": document.document_type,
-                    }
-                )
+                yield {
+                    "doc_id": resource["id"],
+                    "chunk_id": chunk_hash,
+                    "quote": quote,
+                    "locator": locator,
+                    "available_at": document.available_at.isoformat(),
+                    "sha256": digest,
+                    "content_hash": digest,
+                    "company_id": document.company_id,
+                    "title": document.title,
+                    "source_uri": document.source_uri,
+                    "synthetic": document.synthetic,
+                    "logical_document_id": document.logical_document_id,
+                    "version": document.version,
+                    "document_type": document.document_type,
+                }
                 if offset + CHUNK_CHARS >= len(paragraph):
                     break
-    return chunks
+
+
+def _bounded_corpus_chunks(active_documents: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    count = 0
+    for resource in active_documents:
+        document, digest = _resource(resource)
+        for chunk in _chunks(resource, document, digest):
+            count += 1
+            if count > MAX_CANDIDATE_CHUNKS:
+                raise RetrievalLimitError()
+            yield chunk
+
+
+def validate_retrieval_budget(
+    documents: list[dict[str, Any]], company_id: str, as_of: date
+) -> int:
+    """Validate every source/version first, then count the complete active corpus.
+
+    This preflight stores no candidate list. Callers keep the unchanged original
+    snapshot and its version-conflict result; overflow is an explicit failure,
+    never permission to omit later documents, conflicts or low-ranked chunks.
+    """
+    resolution = resolve_document_versions(documents, company_id, as_of)
+    return sum(1 for _ in _bounded_corpus_chunks(resolution["active_documents"]))
 
 
 def retrieve(
@@ -389,11 +425,10 @@ def retrieve(
         raise ValueError("document_types must contain known document types")
     candidates: list[dict[str, Any]] = []
     resolution = resolve_document_versions(documents, company_id, as_of)
-    for resource in resolution["active_documents"]:
-        document, digest = _resource(resource)
-        if document_types is not None and document.document_type not in document_types:
+    for chunk in _bounded_corpus_chunks(resolution["active_documents"]):
+        if document_types is not None and chunk["document_type"] not in document_types:
             continue
-        candidates.extend(_chunks(resource, document, digest))
+        candidates.append(chunk)
     query_terms = set(_tokens(query))
     if not query_terms or not candidates:
         return []
@@ -451,12 +486,8 @@ def validate_evidence(
     """Return gate errors for modified quotes, metadata, or missing sources."""
     eligible: dict[tuple[str, str], dict[str, Any]] = {}
     resolution = resolve_document_versions(documents, company_id, as_of)
-    for resource in resolution["active_documents"]:
-        document, digest = _resource(resource)
-        if document.company_id == company_id and document.available_at <= as_of:
-            eligible.update(
-                {(chunk["doc_id"], chunk["chunk_id"]): chunk for chunk in _chunks(resource, document, digest)}
-            )
+    for chunk in _bounded_corpus_chunks(resolution["active_documents"]):
+        eligible[(chunk["doc_id"], chunk["chunk_id"])] = chunk
     errors: list[str] = []
     for index, citation in enumerate(evidence):
         source = eligible.get((citation.get("doc_id"), citation.get("chunk_id")))

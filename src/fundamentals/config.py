@@ -22,6 +22,7 @@ class Settings:
     real_data_policy: str = "synthetic_only"
     inline_worker: bool = False
     worker_concurrency: int = 1
+    run_timeout_seconds: int = 360
 
     def __post_init__(self):
         object.__setattr__(self, "database_url", normalize_database_url(self.database_url))
@@ -41,6 +42,7 @@ class Settings:
             real_data_policy=os.getenv("REAL_DATA_POLICY", "synthetic_only"),
             inline_worker=os.getenv("INLINE_WORKER", "false").lower() == "true",
             worker_concurrency=int(os.getenv("WORKER_CONCURRENCY", "1")),
+            run_timeout_seconds=int(os.getenv("RUN_TIMEOUT_SECONDS", "360")),
         )
         result.validate()
         return result
@@ -53,6 +55,8 @@ class Settings:
         parse_principal_registry(self.principal_registry_json)
         if type(self.worker_concurrency) is not int or not 1 <= self.worker_concurrency <= 2:
             raise ValueError("WORKER_CONCURRENCY must be 1 or 2")
+        if type(self.run_timeout_seconds) is not int or not 30 <= self.run_timeout_seconds <= 1800:
+            raise ValueError("RUN_TIMEOUT_SECONDS must be an integer between 30 and 1800")
         if type(self.allow_real_data) is not bool:
             raise ValueError("ALLOW_REAL_DATA must be a boolean")
         if not isinstance(self.real_data_policy, str) or self.real_data_policy not in {

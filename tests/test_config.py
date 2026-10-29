@@ -118,7 +118,9 @@ def test_real_data_is_closed_by_default_and_changes_execution_scope(production_e
     assert "test-only" not in serialized
     closed_work = {"research": {"company_id": "DEMO-AI"}, "execution_policy": closed.execution_policy}
     enabled_work = {**closed_work, "execution_policy": enabled.execution_policy}
-    assert canonical_work_key("team", "alice", closed_work) != canonical_work_key("team", "alice", enabled_work)
+    assert canonical_work_key("team", "alice", closed_work) != canonical_work_key(
+        "team", "alice", enabled_work
+    )
 
 
 @pytest.mark.parametrize("inline", [True, False])
@@ -171,3 +173,28 @@ def test_non_boolean_programmatic_data_switch_is_not_truthy_authorization(
         replace(
             Settings.from_env(), allow_real_data="false", real_data_policy="approved_sanitized_only"
         ).validate()
+
+
+@pytest.mark.parametrize("seconds", [0, 29, 1801, True, 2.5])
+def test_run_deadline_cannot_be_disabled_or_unbounded(seconds):
+    with pytest.raises(ValueError, match="RUN_TIMEOUT_SECONDS"):
+        Settings(
+            service_secret="synthetic-runtime-secret-1234567890",
+            principal_registry_json=json.dumps(
+                [{"subject": "synthetic", "tenant": "synthetic", "permissions": ["research:read"]}]
+            ),
+            run_timeout_seconds=seconds,
+        ).validate()
+
+
+def test_run_deadline_from_environment_preserves_execution_policy(monkeypatch):
+    monkeypatch.setenv("RUN_TIMEOUT_SECONDS", "120")
+    monkeypatch.setenv("SERVICE_SECRET", "synthetic-runtime-secret-1234567890")
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv(
+        "PRINCIPALS_JSON",
+        json.dumps([{"subject": "synthetic", "tenant": "synthetic", "permissions": ["research:read"]}]),
+    )
+    settings = Settings.from_env()
+    assert settings.run_timeout_seconds == 120
+    assert settings.execution_policy == replace(settings, run_timeout_seconds=360).execution_policy

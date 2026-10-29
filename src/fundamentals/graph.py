@@ -30,13 +30,16 @@ from .planner import (
     required_topics,
 )
 from .retrieval import (
+    MAX_CANDIDATE_CHUNKS,
     DocumentError,
+    RetrievalLimitError,
     SourceDocument,
     document_digest,
     lexical_topic_support,
     resolve_document_versions,
     retrieve,
     validate_evidence,
+    validate_retrieval_budget,
 )
 from .storage import checkpoint_scope
 from .strategies import STRATEGY_VERSION, Strategy
@@ -228,10 +231,20 @@ def default_registry(*, assessor: Any | None = None, require_audit: bool = False
                 raise PermanentToolError("CORPUS_SIZE_LIMIT")
             documents.append(resource)
         resolution = resolve_document_versions(request.documents, request.company_id, request.as_of)
+        retrieval_error_code = None
+        try:
+            await asyncio.to_thread(
+                validate_retrieval_budget, request.documents, request.company_id, request.as_of
+            )
+        except RetrievalLimitError as exc:
+            # Preserve the complete version/conflict result. A resource limit
+            # is a core research blocker, not an optional-document failure.
+            retrieval_error_code = exc.error_code
         return {
             "documents": documents,
             "excluded_future_documents": excluded,
             "document_conflicts": resolution["conflicts"],
+            "retrieval_error_code": retrieval_error_code,
             "document_provenance": {
                 "active_document_ids": [r["id"] for r in resolution["active_documents"]],
                 "archived_document_ids": [r["id"] for r in resolution["archived_documents"]],
@@ -241,27 +254,33 @@ def default_registry(*, assessor: Any | None = None, require_audit: bool = False
 
     async def search(args: RetrievalArgs, _principal: Principal, context: ToolContext):
         request = _request(context)
-        hits = await asyncio.to_thread(
-            retrieve,
-            context.resources.get("documents", []),
-            request.company_id,
-            request.as_of,
-            QUERY_CATALOG[args.topic],
-            args.limit,
-            document_types=args.document_types,
-            diversify_sources=request.strategy == "evidence_first",
-        )
+        try:
+            hits = await asyncio.to_thread(
+                retrieve,
+                context.resources.get("documents", []),
+                request.company_id,
+                request.as_of,
+                QUERY_CATALOG[args.topic],
+                args.limit,
+                document_types=args.document_types,
+                diversify_sources=request.strategy == "evidence_first",
+            )
+        except RetrievalLimitError as exc:
+            raise PermanentToolError(exc.error_code) from exc
         return {"evidence": hits}
 
     async def gate(_args: EmptyArgs, _principal: Principal, context: ToolContext):
         request = _request(context)
-        errors = await asyncio.to_thread(
-            validate_evidence,
-            context.resources.get("candidate_evidence", []),
-            context.resources.get("documents", []),
-            request.company_id,
-            request.as_of,
-        )
+        try:
+            errors = await asyncio.to_thread(
+                validate_evidence,
+                context.resources.get("candidate_evidence", []),
+                context.resources.get("documents", []),
+                request.company_id,
+                request.as_of,
+            )
+        except RetrievalLimitError as exc:
+            raise PermanentToolError(exc.error_code) from exc
         return {"passed": not errors, "errors": errors}
 
     async def assess(_args: EmptyArgs, _principal: Principal, context: ToolContext):
@@ -494,6 +513,23 @@ def build_graph(
                 if document_conflicts:
                     blocked = True
                     gaps.append("资料版本或替代关系存在未解决的结构性冲突；未选择任意版本形成结论。")
+                try:
+                    # Recheck the immutable snapshot even if a custom loader
+                    # omits or forges its resource-budget flag.
+                    await asyncio.to_thread(
+                        validate_retrieval_budget,
+                        snapshot["documents"],
+                        snapshot["company_id"],
+                        date.fromisoformat(snapshot["as_of"]),
+                    )
+                except RetrievalLimitError as exc:
+                    blocked, documents_available = True, False
+                    gaps.append(
+                        f"资料检索门禁阻断：{exc.error_code}。有效资料合计超过 "
+                        f"{MAX_CANDIDATE_CHUNKS} 个原文块；未截断资料或遗漏后续版本，"
+                        "已在模型规划前停止。财务结果与完整来源快照保留；"
+                        "请明确缩小研究资料范围后新建任务。"
+                    )
             except (ValueError, TypeError, KeyError, DocumentError):
                 documents, documents_available, blocked = [], False, True
                 gaps.append("资料工具输出未通过授权原始快照绑定，已阻断结论。")

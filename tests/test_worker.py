@@ -282,7 +282,11 @@ async def test_heartbeat_failure_cancels_active_graph_and_prevents_later_tools(
             finally:
                 cancelled.set()
 
-    def failed_renewal(*_args):
+    original_renewal = db.renew_lease
+
+    def failed_renewal(*args, **kwargs):
+        if not started.is_set():
+            return original_renewal(*args, **kwargs)
         if failure == "exception":
             raise OSError("do-not-log-connection-password")
         return False
@@ -296,3 +300,124 @@ async def test_heartbeat_failure_cancels_active_graph_and_prevents_later_tools(
     assert "do-not-log-connection-password" not in caplog.text
     tool_events = [event["payload"] for event in db.list_audit("team-a") if event["action"] == "tool.event"]
     assert not any(event["tool"] in {"retrieve_documents", "assess_evidence"} for event in tool_events)
+
+
+@pytest.mark.asyncio
+async def test_preparation_stall_has_absolute_deadline_and_cannot_renew_forever(deployment, monkeypatch):
+    import time
+    from contextlib import asynccontextmanager
+
+    settings, db, run = deployment
+    entered, closed = asyncio.Event(), asyncio.Event()
+
+    @asynccontextmanager
+    async def stalled_checkpointer(*args):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+            yield None
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(worker, "checkpointer", stalled_checkpointer)
+    claimed = db.claim_run("synthetic-stall-worker")
+    started = time.time()
+    # Accelerate only the injected lifecycle deadline, without weakening the
+    # production Settings validation (minimum 30 seconds).
+    with pytest.raises(TimeoutError, match="absolute deadline"):
+        await asyncio.wait_for(
+            worker.execute_run(replace(settings, run_timeout_seconds=0.2), db, claimed), timeout=2
+        )
+    assert entered.is_set() and closed.is_set()
+    saved = db.get_run("team-a", run["id"])
+    assert saved["lease_expires_at"] <= started + 0.3
+    assert not db.finish_run(run["id"], claimed["lease_token"], "completed", {"late": True})
+    recovered = db.claim_run("recovery-worker")
+    assert recovered and recovered["lease_token"] != claimed["lease_token"]
+
+
+@pytest.mark.asyncio
+async def test_timed_out_heartbeat_makes_worker_unhealthy_and_does_not_claim_again(deployment, monkeypatch):
+    import threading
+    from unittest.mock import AsyncMock
+
+    settings, db, run = deployment
+    release = threading.Event()
+    started = threading.Event()
+    original = db.renew_lease
+
+    def stalled_renewal(*args, **kwargs):
+        started.set()
+        release.wait(3)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(db, "renew_lease", stalled_renewal)
+    monkeypatch.setattr(worker, "HEARTBEAT_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(worker, "setup_checkpoints", AsyncMock())
+    ready = asyncio.Event()
+    try:
+        with pytest.raises(worker.WorkerUnhealthy, match="Lease renewal"):
+            await asyncio.wait_for(worker.run_worker(settings, database=db, ready=ready), timeout=2)
+        assert started.is_set()
+        assert not ready.is_set()
+    finally:
+        release.set()
+        # Await a thread-pool barrier before closing this fixture's database.
+        await asyncio.to_thread(lambda: None)
+
+
+@pytest.mark.asyncio
+async def test_uncooperative_graph_cancellation_is_bounded_and_explicitly_unhealthy(monkeypatch):
+    release = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    class StubbornGraph:
+        async def ainvoke(self, *args, **kwargs):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                await release.wait()
+
+    # Exercise the cancellation helper directly so the test never waits for
+    # the graph's production 240-second deadline.
+    task = asyncio.create_task(StubbornGraph().ainvoke())
+    await asyncio.sleep(0)
+    try:
+        with pytest.raises(worker.WorkerUnhealthy, match="cancellation"):
+            await worker._cancel_tasks((task,), grace=0.03)
+        assert cancelled.is_set() and not task.done()
+    finally:
+        release.set()
+        await task
+
+
+def test_unhealthy_standalone_cli_exits_even_if_executor_thread_is_stuck():
+    import subprocess
+    import sys
+
+    script = """
+import asyncio,threading
+from fundamentals import worker
+worker.RUN_CANCEL_GRACE_SECONDS=0.2
+started=threading.Event()
+def stuck():
+    started.set()
+    threading.Event().wait()
+async def broken_main():
+    asyncio.create_task(asyncio.to_thread(stuck))
+    while not started.is_set():
+        await asyncio.sleep(0.001)
+    raise worker.WorkerUnhealthy('synthetic SQL thread stall')
+worker.main=broken_main
+worker.run_cli()
+"""
+    child = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        output, _ = child.communicate(timeout=10)
+        assert child.returncode == 70
+        assert output == b""
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=2)

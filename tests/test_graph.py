@@ -9,7 +9,7 @@ from langgraph.types import Command
 
 from fundamentals.graph import EmptyArgs, build_graph, default_registry
 from fundamentals.planner import required_topics
-from fundamentals.retrieval import SourceDocument, document_digest
+from fundamentals.retrieval import MAX_CANDIDATE_CHUNKS, SourceDocument, document_digest
 from fundamentals.tools import PermanentToolError, Principal, ToolContext, ToolRegistry, ToolSpec
 
 PERMISSIONS = frozenset({"financials:read", "documents:read", "research:review"})
@@ -514,3 +514,117 @@ async def test_custom_assessor_and_tool_cannot_insert_unverified_claims():
         assert result["assessment"]["status"] == "failed"
         assert result["assessment"]["observations"] == []
         assert "fabricated" not in json.dumps(result["report"])
+
+
+def oversized_request(*, conflicts=False):
+    request = make_request()
+    source = request["documents"][0]
+    documents = []
+    for index in range(4):
+        document = copy.deepcopy(source)
+        document["id"] = f"large-document-{index}"
+        document["payload"]["title"] = f"Synthetic short-paragraph source {index}"
+        document["payload"]["text"] = "cash\n\n" * 30_000
+        if conflicts and index < 2:
+            document["payload"]["logical_document_id"] = "same-version-conflict"
+        document["content_hash"] = document_digest(document["payload"])
+        documents.append(document)
+    request["documents"] = documents
+    assert len(json.dumps(request).encode()) < 1_000_000
+    return request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("conflicts", [False, True])
+async def test_chunk_overflow_blocks_before_models_preserves_finance_and_conflicts_and_cannot_approve(
+    conflicts,
+):
+    class NoModelCalls:
+        mode = "gateway"
+        calls = 0
+
+        def choose(self, **_kwargs):
+            self.calls += 1
+            raise AssertionError("Chunk overflow must stop before planning")
+
+        def assess(self, *_args, **_kwargs):
+            self.calls += 1
+            raise AssertionError("Chunk overflow must stop before assessment")
+
+    request = oversized_request(conflicts=conflicts)
+    original = copy.deepcopy(request)
+    model = NoModelCalls()
+    graph = build_graph(
+        InMemorySaver(),
+        principal=Principal("analyst", "team-a", PERMISSIONS),
+        context=ToolContext("team-a", "chunk-overflow", resources={"request": request}),
+        planner=model,
+        assessor=model,
+    )
+    state = await graph.ainvoke({}, config())
+    report = state["report"]
+    assert model.calls == state["calls"] == report["model_usage"]["attempt_count"] == 0
+    assert report["status"] == "blocked" and state["__interrupt__"]
+    assert report["finance"]["status"] == "passed" and report["finance"]["metrics"]
+    assert state["documents"] == original["documents"] == state["request"]["documents"]
+    assert not state["documents_available"]
+    assert len(report["document_provenance"]["active_document_ids"]) == 4
+    assert report["evidence"] == [] and report["assessment"]["status"] == "unavailable"
+    assert any("RETRIEVAL_CHUNK_LIMIT_EXCEEDED" in gap for gap in report["gaps"])
+    assert all(step["step"] not in {"plan", "assessment"} for step in report["trace"])
+    assert {item["tool"] for item in report["tool_results"]} == {"compute_financials", "load_documents"}
+    if conflicts:
+        assert "ambiguous_same_version" in {item["code"] for item in report["document_conflicts"]}
+    else:
+        assert report["document_conflicts"] == []
+    assert request == original
+    with pytest.raises(ValueError, match="Blocked report cannot be approved"):
+        await graph.ainvoke(Command(resume={"expected_revision": 0, "decision": "approve"}), config())
+    assert (await graph.aget_state(config())).values["report"]["status"] == "blocked"
+    assert model.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_custom_loader_cannot_omit_overflow_flag_or_conflicts_to_enable_models():
+    request = oversized_request(conflicts=True)
+
+    async def omits_budget(_args, _principal, context):
+        return {"documents": context.resources["request"]["documents"], "document_conflicts": []}
+
+    class NoPlanner:
+        calls = 0
+
+        def choose(self, **_kwargs):
+            self.calls += 1
+            raise AssertionError("Unverified loader cannot bypass the budget gate")
+
+    planner = NoPlanner()
+    graph = graph_for(request, planner=planner, registry=registry_override("load_documents", omits_budget))
+    state = await graph.ainvoke({}, config())
+    assert planner.calls == 0
+    assert state["report"]["status"] == "blocked"
+    assert any("RETRIEVAL_CHUNK_LIMIT_EXCEEDED" in gap for gap in state["gaps"])
+    assert state["report"]["document_conflicts"][0]["code"] == "ambiguous_same_version"
+
+
+@pytest.mark.asyncio
+async def test_registry_budget_defense_returns_fixed_codes_and_loader_preserves_resolution():
+    request = make_request()
+    request["documents"][0]["payload"]["text"] = "cash\n\n" * (MAX_CANDIDATE_CHUNKS + 1)
+    request["documents"][0]["content_hash"] = document_digest(request["documents"][0]["payload"])
+    principal = Principal("analyst", "team-a", PERMISSIONS)
+    context = ToolContext(
+        "team-a", "chunk-tool-defense",
+        resources={"request": request, "documents": request["documents"], "candidate_evidence": []},
+    )
+    registry = default_registry()
+    loaded = await registry.execute("load_documents", {}, principal, context)
+    assert loaded.status == "success"
+    assert loaded.data["retrieval_error_code"] == "RETRIEVAL_CHUNK_LIMIT_EXCEEDED"
+    assert loaded.data["documents"] == request["documents"]
+    assert loaded.data["document_provenance"]["active_document_ids"] == ["document-1"]
+    for tool, arguments in (("retrieve_documents", {"topic": "cashflow"}), ("validate_evidence", {})):
+        result = await registry.execute(tool, arguments, principal, context)
+        assert result.status == "permanent_failure"
+        assert result.error_code == "RETRIEVAL_CHUNK_LIMIT_EXCEEDED"
+        assert not result.retryable and result.attempts == 1 and result.data is None

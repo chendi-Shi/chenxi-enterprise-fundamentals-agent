@@ -31,8 +31,9 @@
       if (!response.ok) {
         const budgetMessages = {subject_research_daily_budget_exceeded:"本人今日新研究任务额度已用尽。配对实验需要两个名额，历史任务也计入；额度按 UTC 日期重置。",tenant_research_daily_budget_exceeded:"企业今日研究任务额度已用尽，请联系服务负责人。",subject_model_daily_budget_exceeded:"本人今日模型请求额度已用尽，重试也计入额度。",tenant_model_daily_budget_exceeded:"企业今日模型请求额度已用尽。",subject_source_storage_budget_exceeded:"本人源资料容量已达上限。",tenant_source_storage_budget_exceeded:"企业源资料容量已达上限。"};
         if (response.status === 429 && budgetMessages[result.error]) throw new Error(budgetMessages[result.error]);
-        const messages = {401:"访问令牌无效或已失效，请重新连接。",403:"当前个人身份没有执行此操作的权限。",404:"该记录不存在，或不在您的授权范围内。",409:"记录状态、版本或已提交评分发生冲突，请刷新后核对。",413:"资料超过服务端大小限制，请拆分后上传。",422:"请求未通过业务校验，请检查输入、实验方式或报告状态。",429:"请求过于频繁，请稍后手动重试。"};
-        const retry = response.status === 429 ? response.headers.get("Retry-After") : null;
+        if (response.status === 503 && result.error === "gateway_busy") throw new Error("当前访问较多，本次请求尚未进入后台，请稍后手动重试。已有研究任务会继续执行。");
+        const messages = {401:"访问令牌无效或已失效，请重新连接。",403:"当前个人身份没有执行此操作的权限。",404:"该记录不存在，或不在您的授权范围内。",409:"记录状态、版本或已提交评分发生冲突，请刷新后核对。",413:"资料超过服务端大小限制，请拆分后上传。",422:"请求未通过业务校验，请检查输入、实验方式或报告状态。",429:"请求过于频繁，请稍后手动重试。",503:"服务暂不可用；请先刷新核对任务状态，再决定是否重试。"};
+        const retry = [429,503].includes(response.status) ? response.headers.get("Retry-After") : null;
         const detail = typeof result.detail === "string" && response.status !== 429 ? "（" + result.detail.slice(0,300) + "）" : "";
         throw new Error((messages[response.status] || "服务请求失败（" + response.status + "）") + (retry ? "建议等待 " + retry + " 秒。" : detail));
       }

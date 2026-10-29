@@ -44,6 +44,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.pool import StaticPool
 
+from .db_safety import POOL_TIMEOUT_SECONDS, BoundedConnection, postgres_connect_args
 from .governance import ADMIN_PERMISSION, BudgetExceeded, GovernanceDenied, GovernanceLimits
 from .strategies import STRATEGY_VERSION
 
@@ -366,10 +367,19 @@ class Database:
             options["connect_args"] = {"check_same_thread": False, "timeout": 30}
             if url in ("sqlite://", "sqlite:///:memory:"):
                 options["poolclass"] = StaticPool
+        else:
+            options["connect_args"] = postgres_connect_args(url)
+            options["pool_timeout"] = POOL_TIMEOUT_SECONDS
         self.engine = create_engine(url, **options)
         if self.engine.dialect.name not in ("sqlite", "postgresql"):
             raise ValueError("Only SQLite and PostgreSQL are supported")
         self.is_postgres = self.engine.dialect.name == "postgresql"
+        if self.is_postgres:
+
+            @event.listens_for(self.engine, "do_connect")
+            def bounded_connect(_dialect, _record, args, parameters):
+                return BoundedConnection.connect(*args, **parameters)
+
         self.lease_seconds = lease_seconds
         self.max_pending_per_tenant = max_pending_per_tenant
         self.max_attempts = max_attempts
@@ -383,6 +393,8 @@ class Database:
     def setup(self) -> None:
         if self.is_postgres:
             with self.engine.connect() as conn:
+                driver = conn.connection.driver_connection
+                driver.io_timeout_seconds = 130
                 isolation = conn.default_isolation_level
                 conn.execution_options(isolation_level="AUTOCOMMIT")
                 deadline = time.monotonic() + SCHEMA_LOCK_TIMEOUT_MS / 1000
@@ -401,8 +413,10 @@ class Database:
                             time.sleep(0.1)
                     conn.execution_options(isolation_level=isolation)
                     with conn.begin():
+                        conn.execute(text("SET LOCAL statement_timeout = '120s'"))
                         metadata.create_all(conn)
                 finally:
+                    driver.io_timeout_seconds = None
                     if locked:
                         try:
                             conn.execution_options(isolation_level="AUTOCOMMIT")
@@ -418,6 +432,12 @@ class Database:
 
     def close(self) -> None:
         self.engine.dispose()
+
+    def _lease_now(self):
+        # Existing lease/deadline epochs are application-clock timestamps. Do
+        # not mix in a database server clock; re-read after locks and before
+        # committing instead. Execution hosts must keep their clocks in sync.
+        return time.time()
 
     def healthy(self) -> bool:
         try:
@@ -651,7 +671,7 @@ class Database:
                         runs.c.actor == actor,
                         runs.c.status == "running",
                         runs.c.lease_token == lease_token,
-                        runs.c.lease_expires_at > time.time(),
+                        runs.c.lease_expires_at > self._lease_now(),
                     )
                 ).first()
                 if active is None:
@@ -1452,18 +1472,35 @@ class Database:
                 )
                 return {**run, **values}
 
-    def renew_lease(self, run_id: str, lease_token: str) -> bool:
+    def renew_lease(self, run_id: str, lease_token: str, *, deadline: float | None = None) -> bool:
         now = time.time()
+        if deadline is not None and (not math.isfinite(deadline) or deadline <= now):
+            return False
+        expires = (
+            min(now + self.lease_seconds, deadline) if deadline is not None else now + self.lease_seconds
+        )
         with self._write() as conn:
+            query = select(runs.c.lease_expires_at).where(
+                runs.c.id == run_id, runs.c.status == "running", runs.c.lease_token == lease_token
+            )
+            if self.is_postgres:
+                query = query.with_for_update()
+            previous = conn.execute(query).scalar_one_or_none()
+            # Check again after acquiring the row. An UPDATE's predicate can
+            # have been evaluated before waiting on an unchanged locked row.
+            if previous is None or min(previous, expires) <= time.time():
+                return False
+            live_now = self._lease_now()
             changed = conn.execute(
                 update(runs)
                 .where(
                     runs.c.id == run_id,
                     runs.c.status == "running",
                     runs.c.lease_token == lease_token,
-                    runs.c.lease_expires_at > now,
+                    runs.c.lease_expires_at > live_now,
+                    expires > live_now,
                 )
-                .values(lease_expires_at=now + self.lease_seconds, updated_at=_now())
+                .values(lease_expires_at=expires, updated_at=_now())
             )
             return changed.rowcount == 1
 
@@ -1489,12 +1526,12 @@ class Database:
                 runs.c.id == run_id,
                 runs.c.status == "running",
                 runs.c.lease_token == lease_token,
-                runs.c.lease_expires_at > time.time(),
+                runs.c.lease_expires_at > self._lease_now(),
             )
             if self.is_postgres:
                 query = query.with_for_update()
             row = conn.execute(query).mappings().first()
-            if not row:
+            if not row or row["lease_expires_at"] <= time.time():
                 return False
             if status != "failed":
                 self._runtime_allowed(
@@ -1506,9 +1543,14 @@ class Database:
                 )
                 if row["resume_payload"] and row["reviewer"]:
                     self._runtime_allowed(conn, row["tenant"], row["reviewer"], "research:review")
-            conn.execute(
+            changed = conn.execute(
                 update(runs)
-                .where(runs.c.id == run_id)
+                .where(
+                    runs.c.id == run_id,
+                    runs.c.lease_token == lease_token,
+                    runs.c.status == "running",
+                    runs.c.lease_expires_at > self._lease_now(),
+                )
                 .values(
                     status=status,
                     result=result,
@@ -1519,6 +1561,8 @@ class Database:
                     updated_at=_now(),
                 )
             )
+            if changed.rowcount != 1:
+                return False
             self._audit(
                 conn,
                 row["tenant"],
@@ -1540,6 +1584,10 @@ class Database:
                 },
                 lease_token,
             )
+            if row["lease_expires_at"] <= time.time():
+                # Roll back the report AND its audit/events if the lease expired
+                # during persistence. A later recovery retains the checkpoint.
+                raise StateConflict("Execution lease expired before result commit")
             return True
 
     def queue_review(

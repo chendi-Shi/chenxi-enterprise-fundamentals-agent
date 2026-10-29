@@ -428,3 +428,65 @@ def test_source_byte_cap_is_atomic_under_parallel_different_uploads(env):
     with ThreadPoolExecutor(max_workers=8) as pool:
         assert sum(pool.map(upload, range(8))) == 2
     assert db.governance_usage("team", "user")["usage"]["tenant"]["source_bytes"] == 2 * size
+
+
+@pytest.mark.parametrize("adapter", ["planner", "assessor"])
+@pytest.mark.parametrize("cancellation", ["scope_closed", "deadline"])
+def test_late_budget_reservation_cannot_send_model_http(env, monkeypatch, adapter, cancellation):
+    import threading
+    from contextvars import copy_context
+
+    _, db = env
+    entered, release = threading.Event(), threading.Event()
+    original = db.reserve_model_attempt
+    sent = []
+
+    def delayed_reservation(*args, **kwargs):
+        original(*args, **kwargs)
+        entered.set()
+        assert release.wait(3)
+
+    monkeypatch.setattr(db, "reserve_model_attempt", delayed_reservation)
+
+    def handler(request):
+        sent.append(request)
+        return httpx.Response(200, json={})
+
+    kwargs = {"transport": httpx.MockTransport(handler)}
+    if adapter == "planner":
+        model = GatewayPlanner("https://synthetic.invalid/v1", "test-key", "test-model", **kwargs)
+
+        def invoke():
+            return model.choose("synthetic cashflow risk", "DEMO-AI", [], [])
+    else:
+        model = GatewayAssessor("https://synthetic.invalid/v1", "test-key", "test-model", **kwargs)
+
+        def invoke():
+            return model.assess(
+                [
+                    {
+                        "chunk_id": "synthetic-1",
+                        "quote": "Synthetic cashflow evidence.",
+                        "title": "Synthetic document",
+                        "locator": "page 1",
+                    }
+                ],
+                "synthetic cashflow risk",
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        deadline = time.time() + 0.15 if cancellation == "deadline" else None
+        with model_attempt_scope(db, "team", "user", USER.permissions, deadline=deadline):
+            future = pool.submit(copy_context().run, invoke)
+            assert entered.wait(2)
+            if cancellation == "deadline":
+                time.sleep(max(0, deadline - time.time()) + 0.03)
+                release.set()
+                with pytest.raises(ModelAdmissionDenied, match="scope_closed"):
+                    future.result(timeout=2)
+        if cancellation == "scope_closed":
+            release.set()
+            with pytest.raises(ModelAdmissionDenied, match="scope_closed"):
+                future.result(timeout=2)
+    assert sent == []
+    assert db.governance_usage("team", "user")["usage"]["subject"]["model_attempts"] == 1

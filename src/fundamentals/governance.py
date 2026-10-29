@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -64,6 +65,7 @@ class _ModelScope:
     permissions: frozenset[str]
     run_id: str | None
     lease_token: str | None
+    deadline: float | None = None
     active: bool = True
 
 
@@ -79,8 +81,9 @@ def model_attempt_scope(
     *,
     run_id: str | None = None,
     lease_token: str | None = None,
+    deadline: float | None = None,
 ) -> Iterator[None]:
-    scope = _ModelScope(database, tenant, subject, frozenset(base_permissions), run_id, lease_token)
+    scope = _ModelScope(database, tenant, subject, frozenset(base_permissions), run_id, lease_token, deadline)
     token = _model_scope.set(scope)
     try:
         yield
@@ -99,7 +102,7 @@ def reserve_model_attempt() -> None:
     scope = _model_scope.get()
     if scope is None:
         return
-    if not scope.active:
+    if not scope.active or (scope.deadline is not None and time.time() >= scope.deadline):
         raise ModelAdmissionDenied("model_execution_scope_closed")
     try:
         scope.database.reserve_model_attempt(
@@ -112,3 +115,7 @@ def reserve_model_attempt() -> None:
     except Exception as exc:
         # Storage outages are also fail-closed; do not leak backend exceptions.
         raise ModelAdmissionDenied("model_admission_denied") from exc
+    # A to_thread reservation may return after its graph was cancelled. Keep
+    # the durable reservation, but do not let a late thread start provider I/O.
+    if not scope.active or (scope.deadline is not None and time.time() >= scope.deadline):
+        raise ModelAdmissionDenied("model_execution_scope_closed")

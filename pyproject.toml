@@ -9,7 +9,7 @@ description = "Java gateway + Python LangGraph fundamental research service"
 requires-python = ">=3.12,<3.15"
 dependencies = [
   "langgraph==1.2.16", "langgraph-checkpoint-postgres==3.2.0",
-  "langgraph-checkpoint-sqlite>=3,<4", "psycopg[binary]>=3.2,<4",
+  "langgraph-checkpoint-sqlite>=3,<4", "psycopg[binary]==3.3.6",
   "sqlalchemy>=2.0,<3", "fastapi>=0.135,<1", "uvicorn>=0.41,<1",
   "pydantic>=2.11,<3", "httpx>=0.28,<1", "pypdf>=6,<7",
   "cryptography>=46.0.7,<47",

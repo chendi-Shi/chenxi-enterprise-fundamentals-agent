@@ -15,10 +15,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.Semaphore;
 
 @RestController
 public class GatewayController {
     private final ObjectMapper mapper;private final String base;private final String secret;
+    // The free profile has eight servlet threads. Never wait for admission:
+    // reserve capacity for health checks and immediate overload responses.
+    private final Semaphore proxySlots=new Semaphore(6);
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
     public GatewayController(ObjectMapper mapper,@Value("${PYTHON_URL:}") String explicitUrl,
                              @Value("${PYTHON_HOSTPORT:}") String hostPort,@Value("${SERVICE_SECRET:}") String secret){
@@ -47,23 +51,30 @@ public class GatewayController {
         if(permission==null||request.getQueryString()!=null)return error(404,"unknown_route");
         GatewaySecurity.Client client=(GatewaySecurity.Client)auth.getPrincipal();
         if(!client.permissions().contains(permission))return error(403,"permission_denied");
-        if(request.getContentLengthLong()>1_500_000)return error(413,"body_too_large");
-        byte[] body=request.getInputStream().readNBytes(1_500_001);if(body.length>1_500_000)return error(413,"body_too_large");
-        if(body.length>0&&(request.getContentType()==null||!request.getContentType().startsWith("application/json")))return error(415,"json_required");
-        String downstream="/v1"+path.substring(4);long now=Instant.now().getEpochSecond();
-        Map<String,Object> claims=new LinkedHashMap<>();claims.put("sub",client.subject());claims.put("tenant",client.tenant());claims.put("permissions",client.permissions());claims.put("iat",now);claims.put("exp",now+45);claims.put("nonce",UUID.randomUUID().toString());
-        String encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(mapper.writeValueAsBytes(claims));
-        String payload=String.join("\n",encoded,request.getMethod(),downstream,GatewaySecurity.sha256(body));
-        Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8),"HmacSHA256"));
-        String signature=HexFormat.of().formatHex(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
-        HttpRequest.Builder builder=HttpRequest.newBuilder(URI.create(base+downstream)).timeout(Duration.ofSeconds(20))
-            .header("Content-Type","application/json").header("X-Gateway-Identity",encoded).header("X-Gateway-Signature",signature)
-            .method(request.getMethod(),HttpRequest.BodyPublishers.ofByteArray(body));
-        String idempotency=request.getHeader("Idempotency-Key");if(idempotency!=null){if(!idempotency.matches("[A-Za-z0-9_.:@-]{1,128}"))return error(400,"invalid_idempotency_key");builder.header("Idempotency-Key",idempotency);}
+        if(!proxySlots.tryAcquire())return ResponseEntity.status(503)
+            .header("Content-Type","application/json").header("Cache-Control","no-store")
+            .header("Retry-After","2").body(mapper.writeValueAsBytes(Map.of("error","gateway_busy")));
         try{
+            if(request.getContentLengthLong()>1_500_000)return error(413,"body_too_large");
+            byte[] body=request.getInputStream().readNBytes(1_500_001);if(body.length>1_500_000)return error(413,"body_too_large");
+            if(body.length>0&&(request.getContentType()==null||!request.getContentType().startsWith("application/json")))return error(415,"json_required");
+            String downstream="/v1"+path.substring(4);long now=Instant.now().getEpochSecond();
+            Map<String,Object> claims=new LinkedHashMap<>();claims.put("sub",client.subject());claims.put("tenant",client.tenant());claims.put("permissions",client.permissions());claims.put("iat",now);claims.put("exp",now+45);claims.put("nonce",UUID.randomUUID().toString());
+            String encoded=Base64.getUrlEncoder().withoutPadding().encodeToString(mapper.writeValueAsBytes(claims));
+            String payload=String.join("\n",encoded,request.getMethod(),downstream,GatewaySecurity.sha256(body));
+            Mac mac=Mac.getInstance("HmacSHA256");mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8),"HmacSHA256"));
+            String signature=HexFormat.of().formatHex(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
+            HttpRequest.Builder builder=HttpRequest.newBuilder(URI.create(base+downstream)).timeout(Duration.ofSeconds(20))
+                .header("Content-Type","application/json").header("X-Gateway-Identity",encoded).header("X-Gateway-Signature",signature)
+                .method(request.getMethod(),HttpRequest.BodyPublishers.ofByteArray(body));
+            String idempotency=request.getHeader("Idempotency-Key");if(idempotency!=null){if(!idempotency.matches("[A-Za-z0-9_.:@-]{1,128}"))return error(400,"invalid_idempotency_key");builder.header("Idempotency-Key",idempotency);}
             HttpResponse<byte[]> response=http.send(builder.build(),HttpResponse.BodyHandlers.ofByteArray());
             return ResponseEntity.status(response.statusCode()).header("Content-Type","application/json").header("Cache-Control","no-store").body(response.body());
         }catch(java.io.IOException ex){return error(503,"python_service_unavailable");}
+        catch(InterruptedException ex){
+            Thread.currentThread().interrupt();
+            return error(503,"python_request_interrupted");
+        }finally{proxySlots.release();}
     }
     private ResponseEntity<byte[]> error(int status,String code)throws Exception{return ResponseEntity.status(status).header("Content-Type","application/json").header("Cache-Control","no-store").body(mapper.writeValueAsBytes(Map.of("error",code)));}
 }
