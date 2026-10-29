@@ -2,11 +2,13 @@
 
 主工程为 **Java 21 / Spring Boot 3.5 + Python / LangGraph 1.2 + FastAPI + PostgreSQL**。Java 提供网页、认证和接口授权；Python 负责持久化研究图、财务计算、结构化检索、上下文预算和人工审校。模型使用 DeepSeek，服务部署于 Render，数据与检查点保存在 Neon PostgreSQL。
 
-**v4 已实际上线：[打开晨曦基本面 Agent](https://chenxi-fundamentals-free.onrender.com)**。最新运行版本于 2026-10-28 15:23:01（Asia/Shanghai）发布，部署后 24 项只读检查通过，真实配对报告与用量在重启后完整保留。当前是需要每人独立令牌登录的受控试点，尚未完成企业正式生产验收。
+**v4 已实际上线：[打开晨曦基本面 Agent](https://chenxi-fundamentals-free.onrender.com)**。最新运行提交 `ee1806c0475a2de4db720ed0ab2668516337d3b4` 于 **2026-10-29 09:48:54（Asia/Shanghai）** 发布。部署后 31 项只读检查通过，另一个新合成任务的真实 DeepSeek 验证 27 项通过，既有真实配对报告完整保留。当前是需要每人独立令牌登录的受控试点，尚未完成企业正式生产验收。
 
 本目录 **v4（`fundamentals-python/4`）** 包含个人令牌、持久化配对/分桶实验、真实模型用量、上下文预算、运行时撤权与配额、管理员告警收件箱，以及加密备份/隔离恢复工具。已获批官方年报案例的两份真实 DeepSeek 报告，各有 14 项通过独立复算的指标及 4 条引用，均停在人工审校；尚无人工质量评分，不宣布 A/B 胜出。原券商资料的未知口径仍保持阻断。
 
 当前部署仅允许公司逐份批准的脱敏样本，通用 Blueprint 默认仍关闭真实资料。免费服务会休眠，尚未接公司 SSO；用户选择暂不给现有账号管理员权限。密钥、令牌、真实财务资料和私有运行输出均不进入本仓库。
+
+本次新合成任务实际调用 DeepSeek 6 次（5 次规划、1 次解读），收到 5,238 token，5 项模型观察通过精确引用检查，仍为 `needs_review`，没有批准。新增托管费为 0，模型按量计费金额未知。Northflank 注册页仍为 Connecting，未确认注册成功、未授权仓库或迁移真实资料；当前服务继续运行于 Render/Neon。
 
 从这里阅读：
 
@@ -14,6 +16,7 @@
 - [v4 实现及框架能力边界](docs/V4_IMPLEMENTATION.md)
 - [逐次验证与实际部署记录](docs/VERIFICATION.md)
 - [企业正式验收缺口](docs/ENTERPRISE_ACCEPTANCE.md)
+- [可靠性修复、容器与最新云端验收](docs/RELIABILITY_ACCEPTANCE.md)
 - [新仓库与线上部署的对应关系](docs/REPOSITORY_HANDOFF.md)
 
 ## 代码入口
@@ -116,8 +119,8 @@ mvn --batch-mode verify
 .venv/bin/python scripts/smoke.py --base-url http://127.0.0.1:8080 --token-file .runtime/client-token.txt
 ```
 
-v4 最新运行代码的 Python 完整套件为 **427 passed、2 opt-in skips**，Java 为 **36 tests passed**。两项 PostgreSQL 探针在完整套件未提供数据库连接时跳过；实际 PostgreSQL 专项另行执行并记录。不同测试集合不能相加作为独立覆盖数，也不代表业务正确率。本次新仓库整理只更新文档，没有重跑模型或改变线上运行代码。
+最新发布前 Python 完整套件为 **458 passed、8 skipped**，Java 为 **40 tests passed**；独立数据库/驱动验证 **11 passed**、Linux 多进程验证 **1 passed**。后加的容量探针单元测试 **10 passed** 是独立专项，不能把它相加成“完整运行 468 项”。跳过不算通过，实际数据库专项与完整套件可能重叠，不同测试集合不能相加作为独立覆盖数或业务正确率。历史 427/2 skip、Java 36 仍保留在对应发布记录中。
 
-受限容器最终两轮各 10 个任务全部工具成功，合计 20 次任务、20 次去重、20 次跨用户拒绝验证，并发峰值 2；测试不调用模型，不能外推真实模型持续吞吐。实际 v4 云库快照已在独立空库恢复并通过 21 表完整性检查。原始失败记录、测试范围和线上发布证据见 [VERIFICATION.md](docs/VERIFICATION.md)、[CAPACITY.md](docs/CAPACITY.md)、[BACKUP_RECOVERY.md](docs/BACKUP_RECOVERY.md)。
+新完整镜像在 512 MiB / 0.1 CPU 下单轮 10/10 任务到达待审、0 工具失败，并发峰值 2；期间 96 次明确 `gateway_busy` 拒绝经有限重试完成，不是零 HTTP 错误。独立进程监督 smoke 也通过，两项本地测试均为合成规则模式、零模型调用。旧镜像两轮各 10 个任务的通过及更早失败独立保留，不拼成新镜像连续三轮。实际 v4 云库快照曾在独立空库恢复并通过 21 表完整性检查。各层证据见 [VERIFICATION.md](docs/VERIFICATION.md)、[CAPACITY.md](docs/CAPACITY.md)、[BACKUP_RECOVERY.md](docs/BACKUP_RECOVERY.md)。
 
 正式使用仍需研究员质量审查、真实问题集 A/B 评价、持续可用性目标、管理员与员工凭证责任、定时异地灾备及故障响应安排。免费托管的休眠和容量限制继续保留。

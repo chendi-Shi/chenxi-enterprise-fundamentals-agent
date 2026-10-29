@@ -1,8 +1,8 @@
 # 免费托管方案：Render Free + Neon Free
 
-核对日期：2026-10-28。按“托管免费、模型 API 按量付费”的要求，使用 [`deploy/render-free.yaml`](../deploy/render-free.yaml)：一个 Render Free Web Service，容器内运行 Java 网关、Python API 和 inline LangGraph worker；Neon Free 保存资料快照、队列、审计和检查点。原有 [`render.yaml`](../deploy/render.yaml) 付费多服务配置保留为独立方案，不能与免费配置同时部署。
+核对日期：2026-10-29。按“托管免费、模型 API 按量付费”的要求，使用 [`deploy/render-free.yaml`](../deploy/render-free.yaml)：一个 Render Free Web Service，容器内运行 Java 网关、Python API 和 inline LangGraph worker；Neon Free 保存资料快照、队列、审计和检查点。原有 [`render.yaml`](../deploy/render.yaml) 付费多服务配置保留为独立方案，不能与免费配置同时部署。
 
-这是会休眠、受免费配额约束的试运行环境。`APP_ENV=production` 启用非空模型配置、HTTPS 模型端点等应用门禁，不代表免费平台提供生产 SLA。**v4（`fundamentals-python/4`）已真实发布，最新部署后 24 项只读检查通过，获批官方年报两份真实模型报告仍待人工审校。** 历史 v3 工程验收记录独立保留。默认 Blueprint 仍关闭真实资料；当前部署根据用户明确授权，开启下文限定的公司批准脱敏样本策略。详细进度以 [验证记录](VERIFICATION.md) 为准。
+这是会休眠、受免费配额约束的试运行环境。`APP_ENV=production` 启用非空模型配置、HTTPS 模型端点等应用门禁，不代表免费平台提供生产 SLA。**v4（`fundamentals-python/4`）最新运行提交 ee1806c 已于 2026-10-29 09:48:54 上海发布，31 项只读及另一个新合成任务的 27 项真实模型检查通过；获批官方年报两份真实报告仍原样待人工审校。** 历史发布独立保留。默认 Blueprint 仍关闭真实资料；当前部署根据用户明确授权，开启下文限定的公司批准脱敏样本策略。详细进度以 [验证记录](VERIFICATION.md) 为准。
 
 ## 免费边界
 
@@ -75,7 +75,7 @@ Render 可能休眠、重启或限制较高的外部请求量。休眠期间不�
 
 v3 部署后的验收顺序：核对两家平台都在 Free → 配置真实模型和个人身份 → 合成样例研究、引用校验、人工复核 → 验证数据政策与逐次本人确认不能绕过 → 实验隔离及用量字段 → 重启恢复 → 隐藏页面检查自动刷新停止 → 不访问时检查数据库休眠和配额。记录空队列 SQL 次数、恢复延迟及完整容器峰值内存；只设置 `INLINE_WORKER=true` 不算通过这些检查。真实样本仅在明确范围和具体文件确定后上传。
 
-本机基线版本已在 Docker 限制 **512 MiB / 0.1 CPU** 下完成合成资料上传、研究、人工批准和故障退出测试：峰值内存 **262.3 MiB**，首次冷启动 **231.2 秒**，SIGTERM 退出码为 143，终止 Java 后整个容器退出码为 1，未发生 OOM。这一资源测试使用规则预览、未调用模型；它不替代最新版本与真实 DeepSeek 在 Render 上的验收，也不是云端吞吐或启动时间承诺。
+历史本机基线在 **512 MiB / 0.1 CPU** 下完成合成上传、研究、模拟批准和故障退出测试：峰值 **262.3 MiB**、冷启动 **231.2 秒**、SIGTERM 退出 143、终止 Java 后容器退出 1、无 OOM。最新完整镜像的独立进程 smoke 为 **157.7 秒 / 265 MiB**，同样的监督退出断言通过；新单轮容量为 10/10 待审、0 工具失败、284 MiB，96 次明确 gateway_busy 经有限重试完成。上述均是规则模式、合成资料、零模型调用，不能冒充人审或云端吞吐/SLA；旧端口和容量失败保留于 [CAPACITY.md](CAPACITY.md)。
 
 2026-10-28 使用 [Render 官方 JSON Schema](https://render.com/schema/render.yaml.json) 和 Draft202012Validator 验证：免费 / 付费两个 YAML 均通过。免费文件还检查为单个 `web/free`、无数据库资源/磁盘/付费 pre-deploy hook、Dockerfile 存在、生产模型门禁与合成数据开关正确。Schema SHA-256：`8a3fb8da6b4f55fe686fbefa790e011d3dd7895f013f355953c572a21ab6494a`。
 
@@ -85,4 +85,6 @@ Schema 校验不能确认账号 Free 状态、Neon 剩余额度、模型权限�
 
 2026-10-28 **v2** 已发布至 [免费试运行入口](https://chenxi-fundamentals-free.onrender.com)，部署提交 `8b654d4`。Render Free 与 Neon Free 已配置，未绑 Render 付款卡；DeepSeek 按量调用已通过完整研究流程。公网流程 39 项和用户隔离 27 项检查通过；16 个配对合成任务完成。Blueprint Auto Sync 已关闭，源码 Auto Deploy 为 off。
 
-**当前 v4 已部署并单独完成公网核验**：最新运行代码 Python 全量 427 passed、2 opt-in skips，Java 36 tests passed，部署后 24 项只读检查通过；这三组不是同一层级的验收，不相加。早期 v3 374/1 等历史结果仍在验证记录中保留。后续运行代码变更需显式手动部署，并以部署提交及实际接口验收更新 [验证记录](VERIFICATION.md)。新仓库复制源码不会自动改变既有部署来源，见 [仓库交付说明](REPOSITORY_HANDOFF.md)。
+**当前 v4 运行提交 `ee1806c0475a2de4db720ed0ab2668516337d3b4` 已发布并完成技术核验**。发布前 Python 完整回归 458 passed / 8 skipped、Java 40 passed，独立数据库/驱动 11 passed、Linux 多进程 1 passed；后加探针 10 项独立，不称完整 468 项。部署后 31 项只读核验通过，Kioxia 两份报告原样待审、0 人评分/批准。新合成任务真实 deepseek-flash 的 27 项检查通过，6 次请求、5,238 token、usage available 无缺失、5 项观察引用匹配且必要工具成功；同人重放不变、另一身份 404，报告仍未批准。不同层级不相加为企业认证数。
+
+本次无新增托管费，但 6 次模型请求按量计费，金额未知，不能写零模型费用。Render Free 仍休眠；Northflank 注册页停在 Connecting，未确认注册成功、未授权仓库或迁移真实资料。SSO、owner 管理员权限、资料授权和正式 SLA 均未因发布变更。新仓库代码同步 f717522，后续文档/测试专用提交不改变已部署 runtime；运行代码变更仍需手动发布及实际核验。历史 v2/v3、427/2 skip、Java 36、24 项公网检查独立保留，见 [验证记录](VERIFICATION.md)、[仓库交付说明](REPOSITORY_HANDOFF.md)。

@@ -3,13 +3,15 @@
 Run after building chenxi-fundamentals-free:0.1.0. The free container uses the
 actual 512 MB / 0.1 CPU limits. Fixture credentials are test-only, never loaded
 from the user's environment. All created containers/network are removed unless
---keep-running preserves the successful fixture at http://127.0.0.1:8082.
+--keep-running preserves the successful fixture at its printed loopback URL.
+The reviewer decision is simulated and never counts as human business sign-off.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -53,6 +55,27 @@ def wait_health(base: str, container: str):
     raise TimeoutError("Free runtime did not become healthy within 240 seconds")
 
 
+def refresh_endpoint(container: str, result: dict, phase: str) -> str:
+    # Docker can allocate a different host port after stop/start when HostPort
+    # was left empty. Never probe the previously published address after restart.
+    published = docker("port", container, "10000/tcp")
+    match = re.fullmatch(r"127\.0\.0\.1:(\d{1,5})", published)
+    if match is None or not 1 <= int(match.group(1)) <= 65535:
+        raise RuntimeError("Expected one explicit loopback publication for the smoke container")
+    base = "http://" + published
+    result["local_url"] = base
+    result.setdefault("published_endpoints", []).append({"phase": phase, "url": base})
+    return base
+
+
+def restart_and_wait(container: str, result: dict, phase: str) -> str:
+    docker("start", container)
+    base = refresh_endpoint(container, result, phase)
+    print(json.dumps({"phase": phase, "local_url": base}), flush=True)
+    wait_health(base, container)
+    return base
+
+
 def main():
     suffix = uuid4().hex[:10]
     network, database, app = (f"free-smoke-net-{suffix}", f"free-smoke-db-{suffix}", f"free-smoke-app-{suffix}")
@@ -80,16 +103,14 @@ def main():
         else:
             raise TimeoutError("Disposable PostgreSQL not ready")
         arguments = ["run", "-d", "--name", app, "--network", network, "--memory", "512m", "--memory-swap", "512m", "--cpus", "0.1",
-                     "-p", "127.0.0.1:8082:10000"]
+                     "-p", "127.0.0.1::10000"]
         for key, value in env.items():
             arguments.extend(["-e", key + "=" + value])
         started = time.monotonic()
-        docker(*arguments, "chenxi-fundamentals-free:0.1.0")
         created.append(app)
+        docker(*arguments, "chenxi-fundamentals-free:0.1.0")
         assert docker("inspect", "--format", "{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}}", app) == "536870912 100000000"
-        port = docker("port", app, "10000/tcp").split(":")[-1]
-        base = f"http://127.0.0.1:{port}"
-        result["local_url"] = base
+        base = refresh_endpoint(app, result, "initial")
         wait_health(base, app)
         result["startup_seconds"] = round(time.monotonic() - started, 1)
         print(json.dumps({"phase": "ready", **result}), flush=True)
@@ -113,7 +134,7 @@ def main():
             time.sleep(1)
         assert run["status"] == "waiting_review", run["status"]
         result["run_reached_review"] = True
-        request(base, f"/api/runs/{run_id}/review", {"decision": "approve", "expected_revision": run["result"]["revision"], "feedback": "合成测试人工审核通过。"})
+        request(base, f"/api/runs/{run_id}/review", {"decision": "approve", "expected_revision": run["result"]["revision"], "feedback": "合成测试：模拟审核批准，不代表真人业务签批。"})
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             run = request(base, "/api/runs/" + run_id)
@@ -131,16 +152,14 @@ def main():
         result["sigterm_exit_code"] = int(docker("wait", app))
         assert result["sigterm_exit_code"] == 143
         assert docker("inspect", "--format", "{{.State.OOMKilled}}", app) == "false"
-        docker("start", app)
-        wait_health(base, app)
+        base = restart_and_wait(app, result, "after_sigterm")
         # Kill only the supervised Java child. PID 1 must also stop Python.
         kill_java = "import os,signal,pathlib; pids=pathlib.Path('/proc/1/task/1/children').read_text().split(); targets=[int(p) for p in pids if pathlib.Path('/proc/'+p+'/cmdline').read_bytes().startswith(b'/opt/java/openjdk/bin/java')]; assert len(targets)==1; os.kill(targets[0],signal.SIGKILL)"
         docker("exec", app, "python", "-c", kill_java)
         result["child_exit_code"] = int(docker("wait", app))
         assert result["child_exit_code"] == 1
         if keep_running:
-            docker("start", app)
-            wait_health(base, app)
+            base = restart_and_wait(app, result, "keep_running")
             result.update({"container": app, "database_container": database, "network": network})
             preserve = True
         result["passed"] = True
