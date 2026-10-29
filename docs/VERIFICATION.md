@@ -1,6 +1,6 @@
 # 本次验证记录
 
-历史验证起始日期：2026-10-28；最新更新：2026-10-29。开头表格是早期合成验收；v3、真实官方样本及后续发布分别记录。**当前线上提交 bc252618 的界面小修已 Live，36 项只读与浏览器复验通过；ReAct 后端基线 145d5c7 的 31 项只读及 38 项真实模型检查独立保留**。ee1806c 的 31/27 项属于更早发布，不以早期记录覆盖当前状态。
+历史验证起始日期：2026-10-28；最新更新：2026-10-29。**当前运行源码27f229a从私有源重建后于17:59:12上海Live，最终121项只读检查全部通过，0写入、0模型调用；新旧四份真实及既有合成报告完整保持，无评分或批准。** 首次77项、新真实配对11项以及此前bc252618的36项、145d5c7的31/38项、ee1806c的31/27项分别保留，不相加为样本数，也不替代本人业务审阅。
 
 | 项目 | 结果 | 范围 |
 |---|---|---|
@@ -176,15 +176,15 @@ Render 部署 `dep-dbhaar88v5cc73ftnpv0` 对应运行提交 **`ee1806c0475a2de4d
 
 后续修补明确处理响应解析和列表形状错误、保留旧列表，不增加写操作自动重试。它只涉及静态前端，不改变 ReAct/Harness 后端；这项防护补强不等于已经证明首次错误的网络或解析根因，不能用本节 31/38 项接口检查替代页面验证。
 
-当前运行提交为 **`bc2526182534d77c3df3d8784593cfe2b399e57f`**，对应交付源码 **`d5c9144ab6ade2db0eaa4163f71e28cc1a3f8daf`**，只修改 app.js 与源码清单，Python/Java 业务源码、预算、权限未改。完整本地 Docker 构建、48 项 Java 复跑及 Node 语法检查通过；构建日志 `outputs/react-harness-ui-build.txt`，镜像 `sha256:cd3ca2546b655769864b57acd6eb971ea845440a70cca4010f1889a4ba93ecbb`。Render 部署 `dep-dbhbls08v5cc7381fe00` 于 **2026-10-29 11:20:45 Asia/Shanghai** Live。后续文档提交不改变此 runtime；容量和真实模型结果仍绑定 145d5c7/166088a 基线，没有为纯界面修改重复调用付费模型。
+该次运行提交为 **`bc2526182534d77c3df3d8784593cfe2b399e57f`**，对应交付源码 **`d5c9144ab6ade2db0eaa4163f71e28cc1a3f8daf`**，只修改 app.js 与源码清单，Python/Java 业务源码、预算、权限未改。完整本地 Docker 构建、48 项 Java 复跑及 Node 语法检查通过；构建日志 `outputs/react-harness-ui-build.txt`，镜像 `sha256:cd3ca2546b655769864b57acd6eb971ea845440a70cca4010f1889a4ba93ecbb`。Render 部署 `dep-dbhbls08v5cc7381fe00` 于 **2026-10-29 11:20:45 Asia/Shanghai** Live。后续文档提交不改变此 runtime；容量和真实模型结果仍绑定 145d5c7/166088a 基线，没有为纯界面修改重复调用付费模型。
 
 `outputs/post-deploy-react-harness-ui.json` 为 **36/36 只读检查通过、0 模型调用**，包括原合成报告完整保持且继续待审。实际 Edge 与应用内浏览器全新刷新、owner 登录后任务列表正常，打开既有合成报告可见 4 个主题检索与观察、停止原因，以及 `Harness · harness-v1 · 11 项动作 / 11 次工具尝试 · 回执一致性：通过`，仍处于人工审校等待状态。截图为 `outputs/render-react-harness-ui-live.png` 与 `outputs/react-harness-live-report.png`，不随源码交付；本次没有批准或评分。
 
 这次新加载成功是浏览器复验事实，不证明首次错误根因已确定或免费服务不会再次超时。全部历史失败、受控试点范围、真实 A/B 待审与正式生产未放行状态继续保留。
 
-## 2026-10-29：企业交付补强，本轮本地验证与待发布状态
+## 2026-10-29：企业交付补强的本地与发布前验证
 
-本轮用户明确由本人承担真实业务审阅与日常运维，保持免费托管、现有账号无新增管理员权限、既有 Render/Neon/DeepSeek 资料目的地。没有真人评分或批准，不把责任确认写成业务验收完成。本节为新代码验证；上节 bc252618 仍是最后已确认的云端版本，下面本地结果不冒充部署。
+本轮用户明确由本人承担真实业务审阅与日常运维，保持免费托管、现有账号无新增管理员权限、既有 Render/Neon/DeepSeek 资料目的地。没有真人评分或批准，不把责任确认写成业务验收完成。以下先记录本地与发布前证据，实际发布另见后续小节，不将两层混为一项检查。
 
 | 层级 | 已核对结果与受限证据 | 说明 |
 |---|---|---|
@@ -203,6 +203,28 @@ Render 部署 `dep-dbhaar88v5cc73ftnpv0` 对应运行提交 **`ee1806c0475a2de4d
 
 `outputs/enterprise-review-predeploy-backup.json` 和 `outputs/enterprise-review-predeploy-restore.json` 记录发布前实际云库加密备份 **626.8 秒**、隔离恢复 **6.01 秒**。21 张表、资源所有者、审计链和检查点身份均核验通过；源库破坏性操作 **0**，本次隔离恢复副本已删除。它是一次真实恢复演练，不能推定定时备份、异地留存、故障接管或公司 RPO/RTO 已落实。
 
-**此阶段本轮尚未部署、尚未做新真实模型配对**，没有为以上本地检查和备份调用付费模型。后续实际结果须追加精确记录，不提前宣布成功，也不把本阶段零模型请求推广为整个发布周期零模型费用。
+**截至上述发布前验证阶段尚未部署、未做新真实配对**，这些本地检查和备份没有调用付费模型。后续实际模型结果另记，不能把本阶段零模型请求推广为整个发布周期零模型费用。
 
 代码包括 `source-faithfulness/2`，将选段转述与原始公司表述分开，并拒绝三种已识别的无证据升级；新实验与 canonical 工作带策略版本，旧执行策略和旧报告不改。独立 `quality-1to5-v1` 评价不以事先批准为前提，完整报告快照与内容绑定留存；离线审阅包校验验收记录、各策略 request_hash、修订和哈希，表格保持空白。操作和剩余人工门禁见 [ENGINEERING_CLOSEOUT.md](ENGINEERING_CLOSEOUT.md)。
+
+### 本轮首次实际发布与新真实配对
+
+运行提交 **`27f229a22ab6abf93a5ddcf98f4a24412804ee7f`**，交付源码 **`c311d0e144c07acd4df40d8e48f633b1029d0ba8`**。Render 部署 `dep-dbhhbjm1egvs73fiumdg` 于 **2026-10-29 17:48:33 Asia/Shanghai** Live，截图 `outputs/render-enterprise-review-live.png` 已核对。首轮 **77/77 只读检查通过**，包括原报告完整保持、无人评分/批准、新解释策略、身份权限、跨人隔离和静态文件哈希，0模型调用；原记录已归档为 `outputs/post-deploy-enterprise-review.previous-20261029T100006311808Z.json`，不被最终记录覆盖。
+
+随后在同一已批准官方年报选定事实/短摘录范围，新建真实 DeepSeek 配对；`outputs/enterprise-review-real-pair.json` **11 项技术检查全部通过**。两组各有 **14 项 oracle 指标、4 条引用、5 次真实请求**（规划四次、解读一次）。A usage 为输入 6,422、输出 593、总计 **7,015 token**；B 为输入 6,552、输出 594、总计 **7,146 token**，均 available、无缺失，金额 unavailable。轮询最大观察到同时 running 两项，不是原子数据库快照或持续压力测试。
+
+两份新报告均 needs_review / waiting_review；旧报告未替换，真人评价、旧评分与批准均未提交。受限审阅包 `outputs/enterprise-review-human-packet-20261029/reviewer/review.html` 及空白 CSV 已生成；原始报告、映射、私有标识与选段不进入源码仓库。
+
+`outputs/enterprise-review-real-content-audit.json` 是 **AI 复核，非研究员评分或独立盲审**：十条观察精确引用及新门禁通过、报告文件哈希不变，未重复上一轮四类具体表现；未在所审十条解释中发现 P0/P1 捏造或把潜在风险写成已发生，但这不是完整语义认证。仍有两处 P2 范围限定：两组单一分部推断和一组毛利率贡献未拆分，应明确只依据本次授权选段，不穷尽完整年报披露。AI 参与选段、oracle 和实现，不能替本人裁定或宣布 A/B 优胜；旧四项 P2 也不自动结案。本次真实请求按量付费，金额未知，新增托管费为零。
+
+### 部署源可见性发现、纠正与历史扫描边界
+
+本轮只读核对发现既有部署源仓库 `chenxi-fundamentals-agent` 为 **public**，与此前私有交付边界不一致。已按用户指令通过官方 API 改为 **private**，记录 `outputs/deployment-repository-visibility.json`；新交付仓库 `chenxi-enterprise-fundamentals-agent` 维持 private。不能把当前私有状态反写成从未公开。
+
+`outputs/enterprise-source-delivery-verification.json` 核对两个仓库当前均 private，HEAD 与对应远端一致，138 项树文件一致、137 项清单文件摘要全部匹配。部署源可达历史扫描 **20 commits / 325 blobs**，交付仓库 **8 commits / 213 blobs**；禁止路径命中 **0**，对 **11 项指定已知凭证或派生哈希**精确匹配命中 **0**。这些是限定路径与已知值检查，**不证明没有未知密钥、业务正文、不可达对象，也不能证明公开期间未被读取、缓存或克隆**。不得将零命中写成“历史无泄漏”。
+
+同一 `27f229a` 从已改为私有的部署源重新构建成功，最终部署 `dep-dbhhgu8473hc73a0u6jg` 于 **2026-10-29 17:59:12 Asia/Shanghai** Live；截图 `outputs/render-enterprise-review-private-source-live.png`。它验证私有源仍可构建部署；不新建实验、不重复模型。首次17:48:33发布保留，平台Live与下面应用复验分层记录。
+
+最终扩展只读复验首次在93项记录中未通过，触发 `new_report_request_policy_pending`；此前新报告完整等值检查已通过。源码核对确认是新增验收 helper 跨哈希域误比：run外层哈希覆盖完整envelope，报告内哈希覆盖规范化ResearchRequest，原配对验收保存后者。helper改为同域比较，仍强制报告全量等值及验收记录的 `report_sha256`，没有放宽完整性。已部署代码和报告未改；原失败JSON保留在 `outputs/post-deploy-enterprise-review.previous-20261029T100241461771Z.json`，不记作通过，也不归为运行代码故障。
+
+修正后的最终 `outputs/post-deploy-enterprise-review.json` **121/121检查全部通过，write_requests=0、model_calls=0**，绑定上述私有源部署及同一runtime。新旧四份真实报告和既有合成报告全量一致，待审状态保留、0旧评分/0独立评价/0批准；新Harness、内容哈希、解释策略、服务端身份隔离和权限核验通过。121是检查项而非研究任务数，不能与首轮77、失败记录93或真实配对11相加。本人真实审阅、新两处范围P2、员工交付与持续运行目标仍未完成。

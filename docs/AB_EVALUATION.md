@@ -2,17 +2,23 @@
 
 本文件保留历史 `paired-v1` 合成工程评测，并补充当前 v4 持久化实验与获批真实样本的实际结果。固定案例中的预期由测试作者编写，不能称为研究员标注或已完成的业务质量评价。
 
-## 本轮新增：评价与批准分开，待发布验证
+## 本轮已发布：评价与批准分开
 
-用户明确由本人担任真实业务审阅者；截至本文此阶段没有新增真人分数或批准。旧报告、旧 `rating` 与旧实验结果保留，新独立 `evaluation` 不回填旧空值。本轮完整回归、受限镜像容量与发布前云库备份/恢复已通过；最新部署及新实际配对结果统一见 [VERIFICATION.md](VERIFICATION.md)，这些发布前证据不等于本轮已上线或新 A/B 已完成。
+用户明确由本人担任真实业务审阅者，目前没有新增真人分数或批准。运行版本 `27f229a` 私有源重建后已Live，最终121项只读检查通过、0写入/0模型调用，新旧真实报告完整保持；首次77项与新真实配对11项分开保留。旧 `rating` 和旧实验不改，新独立 `evaluation` 不回填空值。版本见 [VERIFICATION.md](VERIFICATION.md)，技术完成不等于业务评价完成。
 
-新入口 `/api/experiments/{id}/samples/{run}/evaluation` 要求本人 `research:review`、实时权限、稳定报告、`expected_revision` 与 `expected_report_hash`。waiting_review、completed、rejected、blocked 均可在资格检查通过后评价；不能先要求研究员批准一份有问题的报告再计分。三个严格 1–5 整数为 `business_correctness`、`citation_faithfulness`、`usefulness`，另须本人填写非空理由。评价不审批、不恢复图、不触发模型。错误版本/哈希、跨用户、权限撤回与同版本不同内容重复评价拒绝。
+新入口 `/api/experiments/{id}/samples/{run}/evaluation` 要求本人 `research:review`、实时权限、稳定报告、`expected_revision` 与 `expected_report_hash`。waiting_review、completed、rejected、blocked 均可在资格检查通过后评价；不能先要求研究员批准一份有问题的报告再计分。三个严格 1–5 整数为 `business_correctness`、`citation_faithfulness`、`usefulness`，另须本人填写 trim 后 3–1000 字符理由。评价不审批、不恢复图、不触发模型。错误版本/哈希、跨用户、权限撤回与同版本不同内容重复评价拒绝。
 
 语义哈希 `research-content-v1` 仅排除报告状态与审校反馈，允许相同研究内容在审校状态变化后保留评价；完整原始报告及原始哈希另行留存。当前统计只纳入修订与内容匹配的评价，旧完成报告 `rating` 单独统计，未评价与失败样本不是零分。新路径减少“只评分已批准结果”的选择偏差，但不消除自选择、先验认知或小样本问题。
 
-新实验冻结 `assessment_policy_version=source-faithfulness/2`，新的规范工作去重盐亦包含该版本；旧执行策略不改，旧 v4 同政策稳定报告仍可评价并标注旧策略版本未知，不能把它们算作新解释规则已验证。每组共用新解释门禁，新增规则与检索策略改变不混作同一因果因素。
+新实验冻结 `assessment_policy_version=source-faithfulness/2`，新的规范工作去重盐亦包含该版本；旧执行策略不改。旧 v4 报告须同当前工作流且 execution_policy 兼容，才可按稳定性等条件评价；优先保留报告或原实验的解释门禁版本，缺失才标 `legacy-unspecified`，不是丢失 baseline/evidence_first 组别。旧输出不能算作新解释规则已验证。两组共用新解释门禁，规则更新与检索策略差异不混作同一因果因素。
 
 本地新增评价与原回归合计 71 项通过，另有真实 PostgreSQL 独立 schema 的迁移/四并发评价专项；这些不是 71 份真实投研报告，也不是研究员标注。旧真实 Kioxia 两份各有四段证据、各五次模型调用和四项待裁定 P2；新配对须另存批次、源码、模型和报告哈希，不覆盖旧记录。
+
+### 本轮新真实配对结果
+
+`source-faithfulness/2` 下新建的获批 Kioxia 配对通过 11 项技术检查；两组各有 14 项 oracle 核对指标、4 条引用、5 次真实 DeepSeek 请求。provider token 分别为 A **7,015**（输入 6,422、输出 593）、B **7,146**（输入 6,552、输出 594），均 available、无缺失，金额 unavailable。轮询观察到两项同时 running，只是非原子观测，不据此外推持续吞吐。
+
+AI 逐条复核十条解释，旧四类具体表现未重复：概述不再称公司原话，分析局限归 hypothesis，不肯定回款质量、不暗示资金主次。仍有两处 P2 范围措辞需本人审：单一分部局限以及毛利率贡献未拆分应限定为“本次选段”，不能推成公司所有披露均如此。该 AI 参与选段、oracle 和规则实现，且知道分组；不是独立盲评。新旧两轮真人分数和批准均为空，不能宣称质量提升率、策略赢家或已全面修复所有语义问题。
 
 ### 本人如何评价具体报告
 
