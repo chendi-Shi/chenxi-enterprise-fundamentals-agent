@@ -1,6 +1,8 @@
 package com.anatole.research;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -8,9 +10,13 @@ import org.springframework.web.bind.annotation.*;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.net.URI;
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -19,11 +25,13 @@ import java.util.concurrent.Semaphore;
 
 @RestController
 public class GatewayController {
+    private static final Logger log=LoggerFactory.getLogger(GatewayController.class);
     private final ObjectMapper mapper;private final String base;private final String secret;
     // The free profile has eight servlet threads. Never wait for admission:
     // reserve capacity for health checks and immediate overload responses.
     private final Semaphore proxySlots=new Semaphore(6);
-    private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
+    private final HttpClient http=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+        .connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
     public GatewayController(ObjectMapper mapper,@Value("${PYTHON_URL:}") String explicitUrl,
                              @Value("${PYTHON_HOSTPORT:}") String hostPort,@Value("${SERVICE_SECRET:}") String secret){
         this.mapper=mapper;this.base=resolvePythonUrl(explicitUrl,hostPort);this.secret=secret;
@@ -54,6 +62,7 @@ public class GatewayController {
         if(!proxySlots.tryAcquire())return ResponseEntity.status(503)
             .header("Content-Type","application/json").header("Cache-Control","no-store")
             .header("Retry-After","2").body(mapper.writeValueAsBytes(Map.of("error","gateway_busy")));
+        long startedNanos=System.nanoTime();
         try{
             if(request.getContentLengthLong()>1_500_000)return error(413,"body_too_large");
             byte[] body=request.getInputStream().readNBytes(1_500_001);if(body.length>1_500_000)return error(413,"body_too_large");
@@ -70,11 +79,26 @@ public class GatewayController {
             String idempotency=request.getHeader("Idempotency-Key");if(idempotency!=null){if(!idempotency.matches("[A-Za-z0-9_.:@-]{1,128}"))return error(400,"invalid_idempotency_key");builder.header("Idempotency-Key",idempotency);}
             HttpResponse<byte[]> response=http.send(builder.build(),HttpResponse.BodyHandlers.ofByteArray());
             return ResponseEntity.status(response.statusCode()).header("Content-Type","application/json").header("Cache-Control","no-store").body(response.body());
-        }catch(java.io.IOException ex){return error(503,"python_service_unavailable");}
+        }catch(java.io.IOException ex){
+            recordProxyFailure(ex,startedNanos);
+            return error(503,"python_service_unavailable");
+        }
         catch(InterruptedException ex){
+            recordProxyFailure(ex,startedNanos);
             Thread.currentThread().interrupt();
             return error(503,"python_request_interrupted");
         }finally{proxySlots.release();}
+    }
+    static void recordProxyFailure(Exception failure,long startedNanos){
+        String category=failure instanceof HttpTimeoutException?"http_timeout"
+            :failure instanceof ConnectException||failure instanceof UnknownHostException
+                ||failure instanceof NoRouteToHostException?"connection_failure"
+            :failure instanceof InterruptedException?"interrupted":"io_failure";
+        // Proxy elapsed time includes request preparation. Never log exception
+        // messages/causes, a Throwable, URIs, claims, credentials, or bodies.
+        long elapsedMillis=Math.max(0,(System.nanoTime()-startedNanos)/1_000_000);
+        log.warn("gateway_proxy_failure category={} exception_class={} elapsed_ms={}",
+            category,failure.getClass().getSimpleName(),elapsedMillis);
     }
     private ResponseEntity<byte[]> error(int status,String code)throws Exception{return ResponseEntity.status(status).header("Content-Type","application/json").header("Cache-Control","no-store").body(mapper.writeValueAsBytes(Map.of("error",code)));}
 }

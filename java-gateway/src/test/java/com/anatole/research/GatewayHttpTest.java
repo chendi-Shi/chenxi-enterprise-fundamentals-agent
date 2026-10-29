@@ -31,7 +31,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class GatewayHttpTest {
     static final String TOKEN="test-only-http-token-with-more-than-32-characters";
     static final String SECRET="test-only-service-secret-with-more-than-32-characters";
-    record Forwarded(String path,String method,String identity,String signature,String body,String authorization){}
+    record Forwarded(String path,String method,String identity,String signature,String body,String authorization,
+                     String protocol,String upgrade,String http2Settings,String connection){}
     static final AtomicReference<Forwarded> received=new AtomicReference<>();
     static final HttpServer upstream;
     static {
@@ -40,7 +41,9 @@ class GatewayHttpTest {
             upstream.createContext("/v1",exchange->{
                 received.set(new Forwarded(exchange.getRequestURI().getPath(),exchange.getRequestMethod(),
                     exchange.getRequestHeaders().getFirst("X-Gateway-Identity"),exchange.getRequestHeaders().getFirst("X-Gateway-Signature"),
-                    new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8),exchange.getRequestHeaders().getFirst("Authorization")));
+                    new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8),exchange.getRequestHeaders().getFirst("Authorization"),
+                    exchange.getProtocol(),exchange.getRequestHeaders().getFirst("Upgrade"),
+                    exchange.getRequestHeaders().getFirst("HTTP2-Settings"),exchange.getRequestHeaders().getFirst("Connection")));
                 byte[] response="{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
                 exchange.sendResponseHeaders(200,response.length);exchange.getResponseBody().write(response);exchange.close();
             });upstream.start();
@@ -69,6 +72,15 @@ class GatewayHttpTest {
         assertEquals(200,result.getStatusCode().value());
         assertEquals("/v1/runs",received.get().path());
         assertNotNull(received.get().signature());
+    }
+    @Test void realUpstreamReceivesHttp11WithoutUpgradeNegotiation() throws Exception {
+        mvc.perform(get("/api/runs").header("Authorization","Bearer "+TOKEN))
+            .andExpect(status().isOk()).andExpect(content().json("{\"ok\":true}"));
+        Forwarded actual=received.get();
+        assertEquals("HTTP/1.1",actual.protocol());
+        assertNull(actual.upgrade());
+        assertNull(actual.http2Settings());
+        assertTrue(actual.connection()==null||!actual.connection().toLowerCase(java.util.Locale.ROOT).contains("upgrade"));
     }
 
     @Test void shellIsPublicButDataRequiresAuthentication() throws Exception {

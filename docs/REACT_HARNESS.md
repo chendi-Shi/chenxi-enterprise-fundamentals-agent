@@ -98,11 +98,19 @@ JSON 输出记录 `suite_version`、`harness_version`、相关源码 SHA-256、`
 | Harness 边界专项 | `tests/test_harness.py`：34 passed，2.20 秒；含小预算下拒绝记录仍能恢复、并行结果预留和尝试计数的新增测试 |
 | 最终联合专项复跑 | 上述三文件 pytest 命令：51 passed，13 warnings，10.11 秒；在日志大小边界修复后共同验证 ReAct、实际图和 Harness。这与 83 项回归有重叠，不累加成独立覆盖数量 |
 | 旧 v4 跨进程恢复 | 最终源码复跑 `outputs/react-upgrade-final-compatibility.json` 通过：旧提交 `170f1ae` 的 worker 保存合成 SQLite 检查点并退出，当前 worker 恢复后模拟批准成功；财务、工具结果、usage 和 request hash 保留，审计链有效，恢复模型调用为 0。先前 `react-upgrade-compatibility.json` 保留为历史 |
-| Java 构建与回归 | 本轮本地 Docker 构建阶段及 40 项 Java 测试通过；不代替 Python 新循环测试、完整镜像容量或云端验证 |
+| Java 构建与回归 | 本轮最终 Java 构建阶段及 48 项测试通过（含 HTTP/1.1 真实上游和脱敏错误分类测试）；不代替 Python 新循环测试、完整镜像容量或云端验证 |
 
 上述原始输出保存在本地验收目录，未随仓库公开。跨进程恢复测试的“批准”仅为合成程序操作，**不是对任何真实报告的人审批准**。新 ReAct/Harness 的完整 Python 回归已完成，新镜像仍在构建，后续容量和云端部署尚未完成；须分别补充实际结果，不能复用旧版本的通过记录。
 
 本轮复核曾发现：超限后用错误回执替换大结果，错误回执本身仍可能超过 journal 预算，导致保存后无法用同预算恢复。现已在执行前为并行中的拒绝回执及元数据预留空间，返回后重新核对其他在途预留，导出再做硬校验；不能把“返回失败码”误当作“状态一定可恢复”。这项修复仍属于本地证据。
+
+## 容量复测与保留的失败
+
+首个新镜像 `661b49d` 在 512 MiB / 0.1 CPU 下第一次容量探针失败：10 个不同用户的任务均已提交，随后两次重复 POST 返回 `503 python_service_unavailable`。探针没有自动重试这些结果不确定的写请求，原始失败保存在 `outputs/react-harness-capacity-f1dd9e29f29d.json`。
+
+同镜像诊断复跑通过（`outputs/react-harness-capacity-diagnostic-4dad83cdd34d.json`）：10 个任务到达待审、最大 2 个活跃领取、10 次同人归并与 10 次跨人拒绝；峰值 282.953 MiB、无 OOM，研究到待审最大 138.532 秒。一次性采样记录 `outputs/react-harness-capacity-metrics.json` 显示当时无 PostgreSQL 锁等待/阻塞/死锁、容器无重启，但 CPU 配额持续耗尽。不能用这次采样证明此前两次失败的具体原因，也不能用复跑成功删除失败记录。
+
+后续 Java 变更明确使用 Python 服务支持的 HTTP/1.1，并记录固定失败类别、异常类名及代理耗时；不记录消息、堆栈、URL、身份、令牌或正文。5 秒连接、20 秒请求、6 个转发准入和不自动重试写请求的规则保持。该变更改善协议匹配与诊断，不能称为已经证实上述 503 根因；最终镜像容量及云端发布证据另行记录。
 
 ## 业务限制
 
