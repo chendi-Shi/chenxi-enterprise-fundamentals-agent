@@ -2,6 +2,18 @@
 
 本文件说明 Linux Compose 部署：Java 网关、Python API、Python worker、PostgreSQL、一次性 schema 初始化任务。当前实际运行的单容器 Render + Neon 免费方案使用 inline worker，部署步骤见 [RENDER_FREE.md](RENDER_FREE.md)，不要同时启动两套执行器。生产入口应为经过身份认证的 HTTPS 地址。Compose 不会自行申请域名或建立公司账号；实际托管、身份和模型配置须单独完成。
 
+## 本人日常操作与本轮发布状态
+
+用户已明确由本人担任日常运维负责人及真实业务审阅者，现有账号仍无管理员治理权限。普通工作台能查看本人研究、额度和评价，不因承担责任而取得其他员工资料或管理 API。部署配置维护与公司身份批准仍须使用实际获准渠道。最新发布证据见 [VERIFICATION.md](VERIFICATION.md)；本轮凭证/评价/连接补强的本地通过不等于已部署。
+
+本轮发布前云库已完成一次加密备份（626.8 秒），在独立目标恢复（6.01 秒），21 表及所有者、审计链、检查点归属核验通过；源库未执行破坏性操作，恢复副本已清理。此记录不替代持续备份计划或实际故障切换，密文、密钥和私有目标地址不随源码交付。
+
+1. 开始使用时，以本人令牌连接。新连接代码仅在点击后尝试 `/health` GET，最多 5 次、总计 90 秒，可取消；不发送凭证、不后台保活、不提交研究或模型调用。超过上限应保留失败提示，稍后由本人再次连接，不能称免费实例始终在线。
+2. 提交前查看本人剩余额度、资料授权及排队情况；10 人、2 个研究执行槽不等于十项任务同时执行。只上传逐份获批脱敏内容，目标仍为现有 Render/Neon/DeepSeek。
+3. 模型失败、财务阻断或来源冲突时查看具体缺口；不得靠批准按钮绕过核心门禁。结果不确定的 POST 不自行批量重放，先查询本人任务状态；只按明确重试条件操作。
+4. 在个人实验工作台独立填写质量评价，另行决定批准或退回；评价不代表批准。每日记录可用时段、冷启动、排队及错误，不把一次成功当持续 SLA。
+5. 发现服务不可达、额度异常或资料问题时保留脱敏时间、错误代码和版本，通过已有获准配置管理渠道处理；当前无后台邮件/短信告警，现有账号也无管理员告警入口。备份频率、保留期、密钥保管和实际恢复目标仍须落实，未因指定负责人自动完成。
+
 ## 配置
 
 | 变量 | 用途 |
@@ -51,12 +63,20 @@ schema 初始化为创建当前版本表结构；不是通用版本升级迁移�
 
 每人应使用独立 subject 和令牌，不共享 pilot-owner。`scripts/manage_access.py` 可在本地准备匹配的 Java/Python 身份配置，支持 reader、researcher、experiment_manager 三种角色。只有 experiment_manager 有企业实验管理能力；这不授予读取其他员工报告的权限。
 
+以下为本轮本地 CLI 操作模板；示例员工不是实际新建账号，先取得真实员工和角色确认。配置、令牌目录必须使用受限且被 Git 忽略的位置，勿把令牌写到命令参数或输出中：
+
 ```bash
-python scripts/manage_access.py list
-python scripts/manage_access.py add --subject employee-id --tenant chenxi-pilot --role researcher
-python scripts/manage_access.py revoke --subject employee-id
+python scripts/manage_access.py --config .runtime/access-config.json validate
+python scripts/manage_access.py --config .runtime/access-config.json list
+python scripts/manage_access.py --config .runtime/access-config.json add --subject employee-id --tenant chenxi-pilot --role researcher --token-dir .runtime/access-tokens
+python scripts/manage_access.py --config .runtime/access-config.json rotate --subject employee-id --token-dir .runtime/access-tokens
+python scripts/manage_access.py --config .runtime/access-config.json revoke --subject employee-id
 ```
 
-此脚本只改本地忽略配置。必须同步更新服务器的 CLIENTS_JSON、PRINCIPALS_JSON 并重启所有相关进程后才生效；它不是即时撤权或公司 SSO。token 文件只交付本人，不进源码包、日志或聊天。Windows 环境文件权限依赖操作系统 ACL；POSIX chmod 不能当作 Windows ACL 审核。
+轮换只替换选定人的令牌，保留其 tenant 和角色；每次令牌文件唯一，不覆盖旧文件。写入前设置 POSIX 0600 或 Windows 当前用户 ACL，操作系统互斥防止并发覆盖；可选 `--expected-registry-hash` 提供本地配置版本 CAS。旁挂 `CONFIG.access-audit.json` 是本地审计，不得把它作为远程环境变量发布。若操作在 prepared 后中断，运行同配置的 `recover`，按前后注册表摘要确认 committed/aborted；它不判断云端是否部署。
+
+该脚本只修改本地配置。必须同步部署所有 Java 网关、Python API/worker 使用的 `CLIENTS_JSON` / `PRINCIPALS_JSON` 后，再用旧/新凭证实际验证；**旧令牌在所有旧注册表更新前可能仍有效**。保留旧令牌文件是可追溯交付记录，不是继续使用许可；安全交付、撤销验证和最终清理按公司制度处理。没有当前管理员权限时，不暗用在线治理接口绕过配置部署，也不宣称即时撤权或 SSO。
+
+本轮本地证据为 10 个合成员工夹具的 30 次操作、Python REST 各阶段验证及真实 Java 旧/新令牌认证断言：Python 16 项、Java 两个专项通过。它不表示已向十位真人发放令牌、完成真实离职撤权或部署新注册表；不会改变既有 owner 无管理员权限的决定。
 
 GATEWAY_REQUESTS_PER_MINUTE 默认为 240（合法范围 30–10000）。按服务端认证身份限速，返回 429 和 Retry-After；调用方不得不加区分地重试写操作。限速不代替数据库队列容量或模型预算，也不替代边缘 DDoS 防护。

@@ -13,9 +13,10 @@ import math
 import re
 import time
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
-from typing import Any, Iterator
+from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import (
     JSON,
@@ -75,10 +76,54 @@ def content_hash(value: Any) -> str:
 
 WORKFLOW_VERSION = "fundamentals-python/4"
 WORK_POLICY_VERSION = "runtime-governance/1"
+EVALUATION_VERSION = "preapproval-quality-v1"
+REPORT_HASH_VERSION = "research-content-v1"
+EVALUABLE_STATUSES = frozenset({"waiting_review", "completed", "rejected", "blocked"})
+
+
+def evaluation_report_hash(report: dict[str, Any]) -> str:
+    """Hash research content; approval changes only status and reviewer_feedback.
+
+    The exact full report is retained separately with its own raw hash. This
+    hash remains stable when approval alone changes, so evaluating a draft does
+    not disappear from quality statistics merely because it was approved.
+    """
+    return content_hash(
+        {
+            "version": REPORT_HASH_VERSION,
+            "report": {
+                key: value for key, value in report.items() if key not in {"status", "reviewer_feedback"}
+            },
+        }
+    )
+
+
+def evaluable_report(run: dict[str, Any]) -> dict[str, Any] | None:
+    result = run.get("result")
+    report = result.get("report") if isinstance(result, dict) else None
+    if (
+        run.get("status") not in EVALUABLE_STATUSES
+        or run.get("lease_token") is not None
+        or not isinstance(report, dict)
+        or report.get("schema_version") != "1.0"
+        or type(report.get("revision")) is not int
+        or not 0 <= report["revision"] <= 2
+        or not isinstance(report.get("finance"), dict)
+        or not isinstance(report.get("evidence"), list)
+    ):
+        return None
+    allowed = {
+        "waiting_review": {"needs_review", "blocked"},
+        "completed": {"completed"},
+        "rejected": {"rejected"},
+        "blocked": {"blocked"},
+    }
+    return report if report.get("status") in allowed[run["status"]] else None
 
 
 def canonical_work_key(tenant: str, actor: str, request: dict[str, Any]) -> str:
     """Deduplicate exact authorized work, never a different user's context."""
+    from .assessor import ASSESSMENT_POLICY_VERSION
     from .harness import AGENT_RUNTIME_VERSION
 
     inputs = {
@@ -95,6 +140,7 @@ def canonical_work_key(tenant: str, actor: str, request: dict[str, Any]) -> str:
             "policy_version": WORK_POLICY_VERSION,
             "strategy_version": STRATEGY_VERSION,
             "agent_runtime_version": AGENT_RUNTIME_VERSION,
+            "assessment_policy_version": ASSESSMENT_POLICY_VERSION,
         }
     )
 
@@ -154,7 +200,7 @@ def _identity(value: str, field: str) -> str:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    return datetime.now(UTC).isoformat(timespec="microseconds")
 
 
 metadata = MetaData()
@@ -319,6 +365,37 @@ experiment_ratings = Table(
     Column("run_id", String(36), primary_key=True),
     Column("actor", String(128), nullable=False),
     Column("revision", Integer, nullable=False),
+    Column("business_correctness", Integer, nullable=False),
+    Column("citation_faithfulness", Integer, nullable=False),
+    Column("usefulness", Integer, nullable=False),
+    Column("comment", String(1000), nullable=False),
+    Column("created_at", String(40), nullable=False),
+)
+report_fingerprints = Table(
+    "fund_report_fingerprints",
+    metadata,
+    Column("run_id", String(36), primary_key=True),
+    Column("tenant", String(128), nullable=False),
+    Column("actor", String(128), nullable=False),
+    Column("revision", Integer, nullable=False),
+    Column("report_hash", String(64), nullable=False),
+    Column("hash_version", String(64), nullable=False),
+)
+experiment_evaluations = Table(
+    "fund_experiment_evaluations",
+    metadata,
+    Column("experiment_id", String(36), primary_key=True),
+    Column("run_id", String(36), primary_key=True),
+    Column("revision", Integer, primary_key=True),
+    Column("tenant", String(128), nullable=False),
+    Column("actor", String(128), nullable=False),
+    Column("version", String(64), nullable=False),
+    Column("report_hash", String(64), nullable=False),
+    Column("raw_report_hash", String(64), nullable=False),
+    Column("report_snapshot", JSON, nullable=False),
+    Column("run_status_at_evaluation", String(32), nullable=False),
+    Column("workflow_version", String(64), nullable=False),
+    Column("assessment_policy_version", String(64), nullable=False),
     Column("business_correctness", Integer, nullable=False),
     Column("citation_faithfulness", Integer, nullable=False),
     Column("usefulness", Integer, nullable=False),
@@ -620,7 +697,7 @@ class Database:
 
     @staticmethod
     def _day() -> str:
-        return datetime.now(timezone.utc).date().isoformat()
+        return datetime.now(UTC).date().isoformat()
 
     def _daily_count(self, conn, tenant, actor, kind, day):
         value = conn.execute(
@@ -1566,6 +1643,9 @@ class Database:
             )
             if changed.rowcount != 1:
                 return False
+            self._report_fingerprint(
+                conn, {**dict(row), "status": status, "result": result, "lease_token": None}
+            )
             self._audit(
                 conn,
                 row["tenant"],
@@ -1643,6 +1723,7 @@ class Database:
                 "attempts": 0,
             }
             conn.execute(update(runs).where(runs.c.id == run_id).values(**values))
+            self._report_fingerprint(conn, {**dict(row), **values})
             self._audit(
                 conn,
                 tenant,
@@ -1758,6 +1839,7 @@ class Database:
                 "updated_at": _now(),
             }
             conn.execute(update(runs).where(runs.c.id == run_id).values(**values))
+            self._report_fingerprint(conn, {**dict(row), **values})
             self._audit(
                 conn,
                 tenant,
@@ -1962,13 +2044,43 @@ class Database:
                 experiment_ratings.c.business_correctness,
                 experiment_ratings.c.citation_faithfulness,
                 experiment_ratings.c.usefulness,
+                experiment_evaluations.c.business_correctness.label("evaluation_business_correctness"),
+                experiment_evaluations.c.citation_faithfulness.label("evaluation_citation_faithfulness"),
+                experiment_evaluations.c.usefulness.label("evaluation_usefulness"),
+                experiment_evaluations.c.run_status_at_evaluation.label("evaluation_run_status"),
             )
             .select_from(
-                experiment_samples.join(runs, experiment_samples.c.run_id == runs.c.id).outerjoin(
+                experiment_samples.join(runs, experiment_samples.c.run_id == runs.c.id)
+                .outerjoin(
                     experiment_ratings,
                     and_(
                         experiment_ratings.c.experiment_id == experiment_samples.c.experiment_id,
                         experiment_ratings.c.run_id == runs.c.id,
+                        experiment_ratings.c.revision == runs.c.result["report"]["revision"].as_integer(),
+                        experiment_ratings.c.actor == runs.c.actor,
+                    ),
+                )
+                .outerjoin(
+                    report_fingerprints,
+                    and_(
+                        report_fingerprints.c.run_id == runs.c.id,
+                        report_fingerprints.c.tenant == runs.c.tenant,
+                        report_fingerprints.c.actor == runs.c.actor,
+                        report_fingerprints.c.revision == runs.c.result["report"]["revision"].as_integer(),
+                        report_fingerprints.c.hash_version == REPORT_HASH_VERSION,
+                    ),
+                )
+                .outerjoin(
+                    experiment_evaluations,
+                    and_(
+                        experiment_evaluations.c.experiment_id == experiment_samples.c.experiment_id,
+                        experiment_evaluations.c.run_id == runs.c.id,
+                        experiment_evaluations.c.tenant == runs.c.tenant,
+                        experiment_evaluations.c.actor == runs.c.actor,
+                        experiment_evaluations.c.revision == report_fingerprints.c.revision,
+                        experiment_evaluations.c.report_hash == report_fingerprints.c.report_hash,
+                        experiment_evaluations.c.version == EVALUATION_VERSION,
+                        runs.c.status.in_(EVALUABLE_STATUSES),
                     ),
                 )
             )
@@ -2024,6 +2136,28 @@ class Database:
                 .mappings()
                 .first()
             )
+            report = evaluable_report(dict(run))
+            evaluation = None
+            evaluation_conflict = False
+            if report is not None:
+                previous_evaluation = (
+                    conn.execute(
+                        select(experiment_evaluations).where(
+                            experiment_evaluations.c.experiment_id == experiment_id,
+                            experiment_evaluations.c.run_id == run_id,
+                            experiment_evaluations.c.tenant == tenant,
+                            experiment_evaluations.c.actor == actor,
+                            experiment_evaluations.c.revision == report["revision"],
+                            experiment_evaluations.c.version == EVALUATION_VERSION,
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                if previous_evaluation is not None:
+                    evaluation_conflict = previous_evaluation["report_hash"] != evaluation_report_hash(report)
+                    if not evaluation_conflict:
+                        evaluation = previous_evaluation
             events = [
                 dict(row)
                 for row in conn.execute(
@@ -2041,8 +2175,166 @@ class Database:
                 "sample": dict(sample),
                 "run": dict(run),
                 "rating": dict(rating) if rating else None,
+                "evaluation": dict(evaluation) if evaluation else None,
+                "evaluation_conflict": evaluation_conflict,
                 "events": events,
             }
+
+    @staticmethod
+    def _report_fingerprint(conn: Connection, run: dict[str, Any]) -> None:
+        """Small transactional projection; aggregates never fetch private reports."""
+        if not run.get("request", {}).get("experiment"):
+            return
+        conn.execute(delete(report_fingerprints).where(report_fingerprints.c.run_id == run["id"]))
+        report = evaluable_report(run)
+        if report is not None:
+            conn.execute(
+                insert(report_fingerprints).values(
+                    run_id=run["id"],
+                    tenant=run["tenant"],
+                    actor=run["actor"],
+                    revision=report["revision"],
+                    report_hash=evaluation_report_hash(report),
+                    hash_version=REPORT_HASH_VERSION,
+                )
+            )
+
+    def evaluate_experiment_sample(
+        self,
+        tenant: str,
+        actor: str,
+        experiment_id: str,
+        run_id: str,
+        values: dict[str, Any],
+        *,
+        execution_policy: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Evaluate a stable owned report without approving or resuming its graph."""
+        for field in ("business_correctness", "citation_faithfulness", "usefulness"):
+            if type(values.get(field)) is not int or not 1 <= values[field] <= 5:
+                raise ValueError("Quality scores must be integers from 1 to 5")
+        if (
+            type(values.get("expected_revision")) is not int
+            or not 0 <= values["expected_revision"] <= 2
+            or not isinstance(values.get("expected_report_hash"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", values["expected_report_hash"])
+            or not isinstance(values.get("comment", ""), str)
+            or not 3 <= len(values.get("comment", "").strip()) <= 1000
+        ):
+            raise ValueError("Invalid version-bound evaluation")
+        with self._write() as conn:
+            self._head(conn, tenant)
+            self._runtime_allowed(conn, tenant, actor, "research:review")
+            query = select(runs).where(
+                runs.c.tenant == tenant,
+                runs.c.actor == actor,
+                runs.c.id == run_id,
+                select(experiment_samples.c.run_id)
+                .where(
+                    experiment_samples.c.experiment_id == experiment_id,
+                    experiment_samples.c.run_id == runs.c.id,
+                    experiment_samples.c.actor == actor,
+                    experiment_samples.c.tenant == tenant,
+                )
+                .exists(),
+            )
+            if self.is_postgres:
+                query = query.with_for_update()
+            run = conn.execute(query).mappings().first()
+            if run is None:
+                raise StateConflict("Experiment sample is unavailable")
+            study = (
+                conn.execute(
+                    select(experiments).where(
+                        experiments.c.id == experiment_id, self._experiment_visible(tenant, actor)
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if (
+                study is None
+                or study["config"].get("workflow_version") != WORKFLOW_VERSION
+                or study["config"].get("execution_policy") != execution_policy
+                or run["request"].get("execution_policy") != execution_policy
+            ):
+                raise StateConflict("Report workflow or execution policy is incompatible with evaluation")
+            report = evaluable_report(dict(run))
+            if report is None:
+                raise StateConflict("Only a stable current report can be evaluated")
+            semantic_hash = evaluation_report_hash(report)
+            if (
+                values["expected_revision"] != report["revision"]
+                or values["expected_report_hash"] != semantic_hash
+            ):
+                raise StateConflict("Evaluation targets a stale report revision or content hash")
+            self._report_fingerprint(conn, dict(run))
+            row = {
+                "experiment_id": experiment_id,
+                "run_id": run_id,
+                "revision": report["revision"],
+                "tenant": tenant,
+                "actor": actor,
+                "version": EVALUATION_VERSION,
+                "report_hash": semantic_hash,
+                **{
+                    key: values[key]
+                    for key in ("business_correctness", "citation_faithfulness", "usefulness")
+                },
+                "comment": values["comment"].strip(),
+            }
+            found = (
+                conn.execute(
+                    select(experiment_evaluations).where(
+                        experiment_evaluations.c.experiment_id == experiment_id,
+                        experiment_evaluations.c.run_id == run_id,
+                        experiment_evaluations.c.revision == report["revision"],
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if found:
+                if any(found[key] != value for key, value in row.items()):
+                    raise StateConflict("An evaluation of this revision cannot be changed")
+                return dict(found)
+            row.update(
+                raw_report_hash=content_hash(report),
+                report_snapshot=_copy(report),
+                run_status_at_evaluation=run["status"],
+                workflow_version=WORKFLOW_VERSION,
+                assessment_policy_version=report.get(
+                    "assessment_policy_version",
+                    study["config"].get("assessment_policy_version", "legacy-unspecified"),
+                ),
+                created_at=_now(),
+            )
+            conn.execute(insert(experiment_evaluations).values(**row))
+            self._experiment_event(
+                conn,
+                run_id,
+                "evaluated",
+                {
+                    "revision": report["revision"],
+                    "report_hash": semantic_hash,
+                    "version": EVALUATION_VERSION,
+                },
+                f"evaluation:{report['revision']}",
+            )
+            self._audit(
+                conn,
+                tenant,
+                actor,
+                "experiment.evaluated",
+                run_id,
+                {
+                    "experiment_id": experiment_id,
+                    "revision": report["revision"],
+                    "report_hash": semantic_hash,
+                    "evaluation_hash": content_hash(row),
+                },
+            )
+            return row
 
     def rate_experiment_sample(
         self, tenant: str, actor: str, experiment_id: str, run_id: str, values: dict[str, Any]

@@ -29,6 +29,7 @@ public final class RoutePolicy {
         new Route("POST","/api/experiments/"+UUID+"/runs","research:run"),
         new Route("GET","/api/experiments/"+UUID+"/samples/"+UUID,"research:read"),
         new Route("POST","/api/experiments/"+UUID+"/samples/"+UUID+"/rating","research:review"),
+        new Route("POST","/api/experiments/"+UUID+"/samples/"+UUID+"/evaluation","research:review"),
         new Route("GET","/api/audit","audit:read")
     );
     public static String permission(String method,String path){

@@ -58,7 +58,7 @@ public class GatewaySecurity {
     public static String sha256(byte[] input){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input));}catch(Exception e){throw new IllegalStateException(e);}}
     @Bean SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         http.csrf(csrf->csrf.disable()).sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .authorizeHttpRequests(a->a.requestMatchers("/health","/","/index.html","/app.js","/styles.css","/examples/financials.json","/examples/docs.json","/examples/financials-template.csv").permitAll().anyRequest().authenticated())
+            .authorizeHttpRequests(a->a.requestMatchers("/health","/","/index.html","/connection.js","/app.js","/styles.css","/examples/financials.json","/examples/docs.json","/examples/financials-template.csv").permitAll().anyRequest().authenticated())
             .headers(h->h.contentSecurityPolicy(c->c.policyDirectives("default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")))
             .exceptionHandling(e->e.authenticationEntryPoint((req,res,ex)->{res.setStatus(401);res.setContentType("application/json");res.getWriter().write("{\"error\":\"unauthorized\"}");}))
             .addFilterBefore(new OncePerRequestFilter(){

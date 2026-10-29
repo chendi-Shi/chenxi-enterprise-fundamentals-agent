@@ -14,6 +14,7 @@ class ExperimentRoutePolicyTest {
         assertEquals("research:run", RoutePolicy.permission("POST", "/api/experiments/" + STUDY + "/runs"));
         assertEquals("research:read", RoutePolicy.permission("GET", "/api/experiments/" + STUDY + "/samples/" + RUN));
         assertEquals("research:review", RoutePolicy.permission("POST", "/api/experiments/" + STUDY + "/samples/" + RUN + "/rating"));
+        assertEquals("research:review", RoutePolicy.permission("POST", "/api/experiments/" + STUDY + "/samples/" + RUN + "/evaluation"));
         assertEquals("data:write", RoutePolicy.permission("POST", "/api/datasets/import"));
         assertEquals("data:write", RoutePolicy.permission("POST", "/api/documents/import"));
     }
@@ -26,5 +27,7 @@ class ExperimentRoutePolicyTest {
         assertNull(RoutePolicy.permission("GET", "/api/datasets/import"));
         assertNull(RoutePolicy.permission("GET", "/api/documents/import"));
         assertNull(RoutePolicy.permission("POST", "/api/experiments/" + STUDY + "/samples/" + RUN + "/admin-rating"));
+        assertNull(RoutePolicy.permission("GET", "/api/experiments/" + STUDY + "/samples/" + RUN + "/evaluation"));
+        assertNull(RoutePolicy.permission("PUT", "/api/experiments/" + STUDY + "/samples/" + RUN + "/evaluation"));
     }
 }

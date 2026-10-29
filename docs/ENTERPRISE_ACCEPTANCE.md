@@ -1,5 +1,11 @@
 # 企业研究 Agent：要求与验收证据
 
+## 本轮工程补强：本地已验证，发布验收进行中
+
+用户已明确由本人担任真实业务审阅者及日常运维负责人；不再把“尚未指定本人角色”列作缺口。真实评分、四项旧报告 P2 裁定、员工令牌交付、持续备份执行和正式运行目标仍须分别留下实际记录。现有账号不新增 `admin:governance`，没有新订阅或新数据目的地。
+
+本轮增加 `source-faithfulness/2`、独立于批准的质量评价、员工凭证生命周期 CLI、离线审阅包及用户主动有界连接；具体操作见 [ENGINEERING_CLOSEOUT.md](ENGINEERING_CLOSEOUT.md)。发布前已完成 Python 586 passed / 8 skipped、Java 49 passed / 1 skipped、受限新镜像 10/10 待审与真实加密备份/隔离恢复；下列旧发布记录仍有效，但不能据此宣称本轮新代码已上线。本轮部署与新真实配对结果待 [VERIFICATION.md](VERIFICATION.md) 记录，未将本地专项相加为完整套件或业务正确率。
+
 ## 当前放行结论：仅受控试点，正式生产验收未完成
 
 已发布真实服务并通过下列自动技术检查，不等于已达到公司日常正式投研使用标准；浏览器检查与后续修补也须单独记录。当前仅放行本人独立令牌、公司逐份批准的脱敏资料、研究员复核的受控试点。
@@ -10,7 +16,7 @@
 | A/B 业务效果 | 配对/分桶/权限/计数已验证；新官方真实样本两组均有可审校报告；无真人质量评分，不能宣布策略胜出 | 未完成 |
 | 可用性与容量 | 用户确认 10 人、最多 2 个研究执行；最终 ReAct/Harness 镜像在 512 MiB / 0.1 CPU 下单轮 10/10 待审、0 工具失败、峰值 2，71 次明确 gateway_busy 经有界重试完成、无 OOM。此次 31/38 两组公网技术检查通过；首个候选两次其他 503、两次云端预检超时与旧镜像失败保留，Free 仍休眠、无持续 SLA，见 [CAPACITY.md](CAPACITY.md) | 未完成 |
 | 灾备与故障处置 | 最新包含真实配对报告的 v4 云库快照已加密备份并恢复到另一全新空库，21 表摘要、所有者、审计链和检查点核验通过；此前更新前云库的 16 表恢复是独立历史记录，不与本次相加。尚未配置定时异地备份、值班通知或公司 RPO/RTO | 部分完成 |
-| 员工凭证生命周期 | v4 已实现持久化在线撤权及权限收窄，独立凭证与并发隔离测试通过；用户选择不授予现有账号管理员权限，真实员工发放、轮换、离职演练仍未完成 | 部分完成 |
+| 员工凭证生命周期 | v4 已有运行时撤权及权限收窄；本轮离线轮换/撤销/审计恢复完成 10 个合成员工夹具验证，Python 16 项及 Java 两个实际认证专项通过。本人承担日常运维，但仍未向真人发放、轮换或完成线上离职撤权；现有账号不增管理员权限 | 部分完成 |
 
 SSO 不是当前必需前提：用户已经接受每人独立令牌。免费预算不授权升级付费资源；若未来需要全天稳定运行，应由公司提供满足容量目标的现有资源，或另行明确批准托管预算。上述缺口未关闭前，不将工程测试数量表述为企业生产就绪或业务正确率。
 
@@ -34,12 +40,12 @@ SSO 不是当前必需前提：用户已经接受每人独立令牌。免费预�
 | 个人记忆/历史串到另一用户 | 资源默认私有；访问绑定 tenant+subject；run 与 checkpoint 再绑定 request；相同公司/内容不等于授权共享；恢复前核验用户权限和快照 | `test_private_work.py::test_same_tenant_users_cannot_list_read_review_retry_or_research_private_context`、`test_identical_business_snapshot_cannot_resume_another_private_scope`；`test_worker.py` 的撤权测试 | 当前“记忆”是授权资源和研究检查点，没有跨用户共享的模型长期记忆。公司 SSO、组织岗位、共享研究范围需接入真实身份目录后确定 |
 | 模型 API 失败或降级 | DeepSeek 使用官方 JSON object 协议，客户端继续本地类型、业务和引用校验；401/网络/空输出/截断/畸形 JSON 不变成成功；尝试有上限；规则模式显式标注，不冒充真实模型 | `model_protocol.py`；`test_model_protocol.py`、`test_planner.py`、`test_assessor.py`；实际 DeepSeek 调用记录见 [VERIFICATION.md](VERIFICATION.md) | 服务商可用性、延迟、限流和未来模型行为不能由应用保证；模型不可用时保留已验证的确定性结果并显示缺口，不偷偷换另一家模型 |
 | 用户反馈中的凭证或资料指令外发 | API 在保存已认证输入前拒绝已识别凭证，固定返回 422 `recognized_credential_in_input`；规划器和解读器在 HTTP 前再次检查；识别 DeepSeek 长 `sk-` 样式与已知密钥字段，来源指令仅为未受信任数据；模型不能直接执行工具 | `api.py`、`test_enterprise_adversarial.py`：问题/反馈/异常标签/来源标题/定位/原文/伪造 ContextPacket 等入口中，合成密钥导致 **0 次网络调用**；`test_context.py` 的 source injection 测试 | 模式检查不是完整 DLP，不能识别任意格式秘密。默认 `ALLOW_REAL_DATA=false`；有限真实样本授权及其门禁见下节，不是任意资料外传许可 |
-| 模型编造定性观察 | 模型最多读八段已验证原文，每段最多一千字符；最多五项观察；引用必须是已发送片段的精确子串；潜在冲突必须有不同对照引用；数字/算术模式受限；图边界再次独立验证自定义处理器输出 | `assessor.py`；`test_assessor.py`、`test_graph.py::test_custom_assessor_and_tool_cannot_insert_unverified_claims` | 解释统一标为“模型暂定解读（未证实）”。这些检查不能证明解释的语义蕴含、因果或重要性，不能代替研究员核验 |
+| 模型编造定性观察 | 模型最多读八段已验证授权选段，每段最多一千字符；最多五项观察；引用必须精确匹配已发送片段，选段可能是转述；潜在冲突要求不同对照引用；图边界独立校验。本轮 `source-faithfulness/2` 另拒绝已识别的分析局限误归管理层、现金流变化升级为质量判断和资金来源主次推断 | `assessor.py`；`test_assessor.py`、`test_assessor_faithfulness.py` 共 56 项通过；旧真实十条观察只读重放准确拒绝三条既有问题，文件未改 | 统一标为“模型暂定解读（未证实）”。规则有限，未触发不代表一般语义蕴含、因果、重要性或原始资料真实性已通过；新策略发布状态另记，旧 P2 不自动关闭 |
 | A/B 消耗是否真实 | 仅保存服务商返回且通过严格整数、非负、上限、总和检查的 token usage；每个实际尝试计数，包括被本地拒绝的模型答案；按组件/模型/修订汇总；检查点重放不重复累计 | `model_usage.py`、`test_model_usage.py`；报告字段 `model_usage`；[AB_EVALUATION.md](AB_EVALUATION.md) 及本文件下节 | 不用上下文字节估算冒充 token；缺失/超时/格式无效标为未知；进程在 checkpoint 前失败可能漏记。金额无费率配置时不可用，不宣称账单完整 |
 | 每人独立访问凭证与限速 | 离线 CLI 为独立 subject 生成凭证，原值只写本地文件，网关存哈希；Python/Java 身份配置一致性和歧义检查；网关按 tenant+subject 限速，超限返回 429 与 Retry-After | `scripts/manage_access.py`、`test_access_admin.py`；Java `GatewaySecurityTest`、`GatewayRateLimitTest` | CLI 改配置后须同时部署身份注册表才生效；不是公司 SSO 或自动入离职同步。限速计数在单个网关进程内，不是跨副本全局配额 |
 | 标准 CSV 上传后仍受财务门禁 | `/v1/datasets/import` 复用确定性 JSON/长表 CSV 解析器，限制文件类型/大小并保留每项来源、期间、币种；上传资源绑定个人；真实样本逐次确认和所有者核验不绕过 | `api.py`、`finance.py`；`test_experiment_service.py::test_import_reuses_finance_parser_owner_gate_and_explicit_real_data_policy`；前端使用同一路径 | CSV 必须满足长表字段约定；不自动理解任意 Excel 模型、扫描财报或私有资料库格式 |
 | tenant 范围线上 A/B 分桶 | 服务端按实验、tenant、subject、版本稳定哈希分桶；冻结模型/流程/策略配置，不能由客户端指定分桶；共享实验管理单独要求 `experiment:manage`；聚合不开放个人原文 | `experiment_service.py`、`storage.py`；`test_experiment_service.py::test_shared_online_assignment_is_stable_and_aggregate_never_grants_private_context`、`test_http_strategy_override_visibility_permissions_and_rating_schema` | 五五分配是分桶规则，不保证小样本人数相等或组间可比；此轮实现不等于已完成真实员工随机实验，也不能由少量样例宣称显著性 |
-| 个人配对工作台与审评分离 | 同一个人的同一授权快照原子创建 A/B 两项；重复提交归并；不足容量整对回滚；工作台质量评分绑定任务与不可变的已完成报告修订号，缺失评分保持不可用 | `test_experiment_service.py::test_paired_submission_is_atomic_deduplicated_and_configuration_is_frozen`、`test_pair_rolls_back_when_second_run_would_exceed_subject_capacity`、`test_real_graph_pair_records_completion_review_and_revision_bound_quality_once`；工作台提供配置/提交/查看入口 | 配对实验仍受个人私有权限；自动引用覆盖不是人工正确率，个人评分不等于双盲评审或组织批准 |
+| 个人配对工作台与审评分离 | 同人同快照原子创建 A/B 两项、重复归并、容量不足整对回滚；旧已完成报告评分保留。本轮独立评价允许本人对稳定 waiting_review/completed/rejected/blocked 报告评价，绑定修订及语义内容哈希，完整快照保留；不改批准状态 | `test_experiment_service.py`、`test_experiment_evaluation.py`，新增与原回归合计 71 项；独立 PostgreSQL 迁移和四并发评价专项通过。本轮发布状态另记 | 三项 1–5 分必须真人填写，空缺不按零；避免只评价已批准结果的偏差，但仍可能自选择，不是强制盲法、业务正确率或 A/B 优胜证明 |
 
 ## Token 用量字段与恢复语义
 

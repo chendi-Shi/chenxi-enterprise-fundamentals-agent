@@ -16,15 +16,30 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
+from .assessor import ASSESSMENT_POLICY_VERSION
 from .config import Settings
 from .context import ContextPrivacyError, validate_prompt_privacy
-from .experiment_service import CreateExperiment, ExperimentNotFound, ExperimentService, ReportRating
+from .experiment_service import (
+    CreateExperiment,
+    ExperimentNotFound,
+    ExperimentService,
+    ReportEvaluation,
+    ReportRating,
+)
 from .finance import DCFInputs, FinancialDataset, parse_financial_upload
 from .governance import ADMIN_PERMISSION, BudgetExceeded, GovernanceDenied, UpdateLimits, UpdatePrincipal
 from .operations import install_operations_routes
 from .retrieval import SourceDocument
 from .security import AuthenticationError, parse_principal_registry, runtime_principal, verify_request
-from .storage import WORKFLOW_VERSION, Database, IdempotencyConflict, QueueFull, StateConflict, canonical_json
+from .storage import (
+    EVALUATION_VERSION,
+    WORKFLOW_VERSION,
+    Database,
+    IdempotencyConflict,
+    QueueFull,
+    StateConflict,
+    canonical_json,
+)
 from .strategies import Strategy
 
 log = logging.getLogger("fundamentals.api")
@@ -315,6 +330,8 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
             "framework": "LangGraph Python",
             "policy_version": "2026-10-28.3",
             "workflow_version": WORKFLOW_VERSION,
+            "assessment_policy_version": ASSESSMENT_POLICY_VERSION,
+            "evaluation_protocol": EVALUATION_VERSION,
         }
 
     @app.post("/v1/datasets", status_code=201)
@@ -461,6 +478,14 @@ def create_app(settings: Settings | None = None, database: Database | None = Non
     @app.post("/v1/experiments/{experiment_id}/samples/{run_id}/rating", status_code=201)
     def rate_experiment_sample(experiment_id: UUID, run_id: UUID, payload: ReportRating, request: Request):
         return experiment_service.rate(
+            authorized(request, "research:review"), str(experiment_id), str(run_id), payload
+        )
+
+    @app.post("/v1/experiments/{experiment_id}/samples/{run_id}/evaluation", status_code=201)
+    def evaluate_experiment_sample(
+        experiment_id: UUID, run_id: UUID, payload: ReportEvaluation, request: Request
+    ):
+        return experiment_service.evaluate(
             authorized(request, "research:review"), str(experiment_id), str(run_id), payload
         )
 

@@ -17,7 +17,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from .assessor import RuleAssessor, validate_assessment
+from .assessor import ASSESSMENT_POLICY_VERSION, RuleAssessor, validate_assessment
 from .context import ContextBudgetError, ContextPrivacyError, build_context
 from .finance import DCFInputs, FinancialDataset, analyze_financials
 from .harness import ExecutionHarness
@@ -595,7 +595,7 @@ def build_graph(
         else:
             gaps.append(f"可选资料分支失败：{document.status}/{document.error_code}；保留已完成财务结果。")
         if documents_available and not documents:
-            gaps.append("截至分析日没有可用的授权公司资料；不生成原文解释。")
+            gaps.append("截至分析日没有可用的授权公司资料；不生成来源选段解释。")
         update = {
             "request": snapshot,
             "strategy_version": STRATEGY_VERSION,
@@ -836,7 +836,7 @@ def build_graph(
             else:
                 pending = candidate_items
             if not pending:
-                gaps.append(f"{topic}：未取得匹配原文，相关解释未核验。")
+                gaps.append(f"{topic}：未取得匹配上传选段，相关解释未核验。")
         else:
             invalid_output = result.status == "success"
             gaps.append(f"{topic} 可选补查失败：{result.status}/{result.error_code}；保留其他分支结果。")
@@ -894,7 +894,7 @@ def build_graph(
                 {
                     "step": "evidence_gate",
                     "status": "passed" if passed else "blocked",
-                    "detail": "逐字比对引用、位置、公司、日期与来源快照哈希。原文匹配不代表主张真实。",
+                    "detail": "逐字比对引用、位置、公司、日期与上传来源快照哈希。匹配上传选段不代表原始财报已独立核验或主张真实。",
                 }
             ],
         }
@@ -931,7 +931,7 @@ def build_graph(
         assessment = {
             "status": "failed",
             "observations": [],
-            "limitations": ["可选定性解读分支失败，保留财务结果与原文。"],
+            "limitations": ["可选定性解读分支失败，保留财务结果与上传选段。"],
         }
         context_summary = {}
         if result.status == "success" and isinstance(result.data, dict):
@@ -944,7 +944,7 @@ def build_graph(
                 pass
         gaps = list(state["gaps"])
         if assessment.get("status") == "failed":
-            gaps.append("定性模型解读未通过，需人工阅读原文。")
+            gaps.append("定性模型解读未通过，需人工核对上传选段及对应原始资料。")
         if context_summary.get("requires_more_evidence"):
             gaps.append("上下文预算未纳入全部引用；原始引用已保留，可据此补查，不能把缺失内容当作不存在。")
         return executed(
@@ -991,6 +991,7 @@ def build_graph(
             "planner_mode": getattr(planner, "mode", "custom"),
             "strategy": snapshot["strategy"],
             "strategy_version": STRATEGY_VERSION,
+            "assessment_policy_version": ASSESSMENT_POLICY_VERSION,
             "strategy_notes": "词汇命中仅用于补查排序，不代表事实核验；全部必查主题与门禁共用。",
             "synthetic": bool(
                 state["finance"].get("synthetic") or any(item.get("synthetic") for item in state["evidence"])
@@ -1009,7 +1010,7 @@ def build_graph(
             "request_hash": snapshot_hash,
             "conclusion": "核心财务或引用门禁未通过；请修正输入后重新研究。"
             if state["blocked"]
-            else "已形成可审校的财务与原文底板；未核验事项保留给研究员判断。",
+            else "已形成可审校的财务与来源选段底板；未核验事项保留给研究员判断。",
             "recommendation": "不自动生成买卖评级，不触发交易。",
             "confidence": {
                 "label": "门禁阻断" if state["blocked"] else "证据存在缺口" if gaps else "待人工核验",
@@ -1017,7 +1018,7 @@ def build_graph(
             },
             "limitations": [
                 "上传数字仍需与原始财报逐项核对。",
-                "引用匹配不证明来源主张真实或因果正确。",
+                "引用仅逐字匹配上传选段；编制者概述不等于公司原话，匹配不证明来源主张真实或因果正确。",
                 "工具权限来自服务端身份，不由模型指定。",
                 "规则模式不是已接入大模型。",
             ],

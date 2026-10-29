@@ -12,6 +12,8 @@
 
 此次新合成任务实际调用 DeepSeek 5 次（4 次规划、1 次解读），供应商报告合计 7,198 token，5 项模型观察通过精确引用检查；ReAct 记录 4 个研究动作与对应观察，Harness 记录 11 个动作、11 次工具尝试且摘要校验通过，报告仍为 `needs_review`，没有批准。新增托管费为 0，模型按量计费金额未知。Northflank 注册页仍为 Connecting，未确认注册成功、未授权仓库或迁移真实资料；当前服务继续运行于 Render/Neon。
 
+本轮企业交付补强已完成发布前验证，**尚待本轮部署和新真实配对云端验收**：解释忠实度策略、独立于批准的质量评价、员工令牌生命周期和用户主动唤醒连接。Python 完整回归 586 passed / 8 skipped，Java 50 项中 49 passed、1 skipped；新镜像在 512 MiB / 0.1 CPU 下十项任务全部待审、峰值并发二，无工具失败；发布前云库加密备份与隔离恢复核对通过。用户已明确由本人担任真实业务审阅者与日常运维负责人；没有提交人工评分，也没有因此新增管理员权限。具体操作与边界见 [本轮工程交付与人工门禁](docs/ENGINEERING_CLOSEOUT.md)。上文已上线版本仍作为当前云端事实，不能用新代码代替发布证据。
+
 从这里阅读：
 
 - [用户全部问题、答复、证据与未完成项](docs/USER_QUESTIONS.md)
@@ -31,7 +33,7 @@
 | `src/fundamentals/context.py` | 固定关键条件、精确保留数值、历史压缩、完整证据选取、超预算拒绝和缺口记录 |
 | `src/fundamentals/retrieval.py` | 公司/披露日期/文档类型过滤、明确版本替代关系、历史时点、关键词相关性检索、原文定位 |
 | `src/fundamentals/finance.py` | Decimal 确定性指标、口径校验、FCFF/FCFE DCF 与敏感性分析 |
-| `src/fundamentals/planner.py` / `assessor.py` | 模型只能选择受控研究主题、提出有原文引用的暂定解释；不能生成计算结果或直接选择身份 |
+| `src/fundamentals/planner.py` / `assessor.py` | 模型只能选择受控研究主题、提出有授权选段引用的暂定解释；选段可能是转述，不能冒称公司原话，不能生成计算结果或直接选择身份 |
 | `src/fundamentals/model_protocol.py` | 按可信端点选择 DeepSeek JSON 模式或兼容网关的严格 Schema 协议；输出仍须本地校验 |
 | `src/fundamentals/model_usage.py` | 请求局部的真实 token 用量收集、修订累计及恢复去重；缺失不估算为零 |
 | `src/fundamentals/experiment_service.py` | 个人配对实验、tenant 在线分桶、私有样本与描述性统计 |
@@ -86,7 +88,7 @@ REAL_DATA_POLICY=approved_sanitized_only
 
 ## 实验与用量
 
-个人 **paired** 工作台将同一授权快照分别交给 A/B 两种策略；同一人重复提交归并，不伪装成新的独立样本。tenant **online** 实验按用户稳定分桶，由服务端确定组别；`experiment:manage` 管理者查看租户聚合，普通成员只看自己的样本。五五分桶不保证小样本人数相等，统计只描述已观察结果；引用覆盖不等于事实正确率，人工评分缺失时保持未知。评分绑定当前已完成的任务及报告修订，不声称强制双盲。
+个人 **paired** 工作台将同一授权快照分别交给 A/B 两种策略；同一人重复提交归并，不伪装成新的独立样本。tenant **online** 实验按用户稳定分桶，由服务端确定组别；`experiment:manage` 管理者查看租户聚合，普通成员只看自己的样本。五五分桶不保证小样本人数相等，统计只描述已观察结果；引用覆盖不等于事实正确率，人工评分缺失时保持未知。此前评分只针对已完成报告；本轮代码另增独立质量评价，可对符合条件的稳定待审或阻断报告评价，不先要求批准。评价绑定本人、修订号和内容哈希，三项 1–5 分均须真实填写，评价不改变报告批准状态；当前发布状态见交付说明，不声称强制双盲。
 
 `report.model_usage` 只汇总服务商返回并通过校验的 token 计数，包括收到有效 usage 的失败尝试。`partial` 合计是已知下限，`unavailable` 是未知，**未知不等于零费用**。上下文字节预算不作为计费 token，金额未估算；进程崩溃或超时可能漏掉已计费请求，记录不等于完整账单。旧 v2 报告没有此字段时不回填猜测值。机制与边界见 [企业验收矩阵](docs/ENTERPRISE_ACCEPTANCE.md) 和 [A/B 说明](docs/AB_EVALUATION.md)。
 

@@ -12,8 +12,19 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .assessor import ASSESSMENT_POLICY_VERSION
 from .config import Settings
-from .storage import WORKFLOW_VERSION, Database, StateConflict, assigned_variant, content_hash
+from .storage import (
+    EVALUATION_VERSION,
+    REPORT_HASH_VERSION,
+    WORKFLOW_VERSION,
+    Database,
+    StateConflict,
+    assigned_variant,
+    content_hash,
+    evaluable_report,
+    evaluation_report_hash,
+)
 from .strategies import STRATEGIES, STRATEGY_VERSION
 from .tools import Principal
 
@@ -44,6 +55,12 @@ class ReportRating(BaseModel):
     comment: str = Field(default="", max_length=1000)
 
 
+class ReportEvaluation(ReportRating):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    expected_report_hash: str = Field(pattern=r"^[0-9a-f]{64}$", strict=True)
+    comment: str = Field(min_length=3, max_length=1000)
+
+
 class ExperimentService:
     def __init__(self, database: Database, settings: Settings):
         self.db = database
@@ -58,6 +75,8 @@ class ExperimentService:
             "assignment_unit": "tenant_subject",
             "assignment_algorithm": "sha256-10000-v1",
             "evaluation_version": "quality-1to5-v1",
+            "evaluation_protocol": EVALUATION_VERSION,
+            "assessment_policy_version": ASSESSMENT_POLICY_VERSION,
         }
 
     @staticmethod
@@ -182,6 +201,7 @@ class ExperimentService:
             "status": row["status"],
             "revision": row["revision"],
             "rated": row["business_correctness"] is not None,
+            "evaluated": row.get("evaluation_business_correctness") is not None,
             "created_at": row["created_at"],
             "blocked": row["report_status"] == "blocked",
             "workflow_version": row["workflow_version"] or "legacy-v2",
@@ -219,6 +239,20 @@ class ExperimentService:
             for field in ("business_correctness", "citation_faithfulness", "usefulness"):
                 values = [row[field] for row in selected if row[field] is not None]
                 metrics["mean_" + field] = mean(values) if values else None
+                evaluated = [
+                    row.get("evaluation_" + field)
+                    for row in selected
+                    if row.get("evaluation_" + field) is not None
+                ]
+                metrics["mean_evaluation_" + field] = mean(evaluated) if evaluated else None
+            metrics["evaluated"] = sum(
+                row.get("evaluation_business_correctness") is not None for row in selected
+            )
+            metrics["evaluated_before_approval_or_rejection"] = sum(
+                row.get("evaluation_business_correctness") is not None
+                and row.get("evaluation_run_status") in {"waiting_review", "blocked"}
+                for row in selected
+            )
             elapsed = [
                 max(
                     0.0,
@@ -252,8 +286,11 @@ class ExperimentService:
             "note": (
                 "仅描述实际样本。50/50是用户分桶设定，不保证已观测样本均衡；"
                 "样本数不等于独立用户数。无样本均值为空，不提供显著性或因果结论。"
-                "质量均值仅含已评分的完成报告，存在选择偏差；失败和阻断另列。"
+                "旧评分均值仅含已评分的完成报告，存在审批选择偏差。"
+                "独立评价均值包含当前版本、内容哈希匹配的稳定报告，可在审批前评价；"
+                "评价不等于批准，未评价与失败样本不能当作零分，仍可能存在自选择偏差。"
             ),
+            "evaluation_version": EVALUATION_VERSION,
             "token_note": "Token仅汇总供应商已报告用量；缺失不作零，partial仅为已知下限，金额未估算。",
         }
 
@@ -275,19 +312,48 @@ class ExperimentService:
         }
 
     def sample(self, principal: Principal, experiment_id: str, run_id: str) -> dict[str, Any]:
-        self.get(principal, experiment_id)
+        study = self.get(principal, experiment_id)
         data = self.db.get_experiment_sample(principal.tenant, principal.subject, experiment_id, run_id)
         if data is None:
             raise ExperimentNotFound("sample_not_found")
         report = (data["run"]["result"] or {}).get("report", {})
+        if not isinstance(report, dict):
+            report = {}
         sanitized = {
             key: value
             for key, value in report.items()
-            if key not in {
-                "strategy", "strategy_version", "trace", "tool_results", "planner_mode",
-                "react", "harness",
+            if key
+            not in {
+                "strategy",
+                "strategy_version",
+                "trace",
+                "tool_results",
+                "planner_mode",
+                "react",
+                "harness",
+                "model_usage",
+                "strategy_notes",
             }
         }
+        eligible = evaluable_report(data["run"])
+        compatible = (
+            study["config"].get("workflow_version") == WORKFLOW_VERSION
+            and study["config"].get("execution_policy") == self.settings.execution_policy
+            and data["run"]["request"].get("execution_policy") == self.settings.execution_policy
+        )
+        reason = (
+            "review_permission_required"
+            if "research:review" not in principal.permissions
+            else "incompatible_workflow_or_execution_policy"
+            if not compatible
+            else "report_not_stable"
+            if eligible is None
+            else "revision_already_evaluated_with_different_content"
+            if data["evaluation_conflict"]
+            else "already_evaluated"
+            if data["evaluation"]
+            else None
+        )
         return {
             "run_id": run_id,
             "blind_label": data["sample"]["blind_label"],
@@ -298,8 +364,44 @@ class ExperimentService:
             .get("workflow_version", "legacy-v2"),
             "report": sanitized,
             "rating": data["rating"],
+            "evaluation": self.public_evaluation(data["evaluation"]),
+            "report_hash": evaluation_report_hash(eligible) if eligible is not None else None,
+            "report_hash_version": REPORT_HASH_VERSION,
+            "can_evaluate": reason is None,
+            "evaluation_eligibility_reason": reason,
+            "evaluation_version": EVALUATION_VERSION,
+            "assessment_policy_version": report.get(
+                "assessment_policy_version",
+                study["config"].get("assessment_policy_version", "legacy-unspecified"),
+            ),
             "events": data["events"],
         }
+
+    @staticmethod
+    def public_evaluation(value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is None:
+            return None
+        # Full unblinded report remains private storage evidence, never the
+        # hidden-strategy evaluation view or a tenant administrator's aggregate.
+        return {key: item for key, item in value.items() if key not in {"report_snapshot", "tenant", "actor"}}
+
+    def evaluate(
+        self, principal: Principal, experiment_id: str, run_id: str, evaluation: ReportEvaluation
+    ) -> dict[str, Any]:
+        if "research:review" not in principal.permissions:
+            raise PermissionError("Research review permission is required")
+        # Visibility check prevents another user's private sample from being
+        # distinguished by write status, including tenant experiment managers.
+        self.sample(principal, experiment_id, run_id)
+        result = self.db.evaluate_experiment_sample(
+            principal.tenant,
+            principal.subject,
+            experiment_id,
+            run_id,
+            evaluation.model_dump(mode="json"),
+            execution_policy=self.settings.execution_policy,
+        )
+        return self.public_evaluation(result)
 
     def rate(
         self, principal: Principal, experiment_id: str, run_id: str, rating: ReportRating

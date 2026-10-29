@@ -17,6 +17,7 @@ from uuid import uuid4
 
 import httpx
 
+from fundamentals.assessor import ASSESSMENT_POLICY_VERSION
 from fundamentals.finance import FinancialDataset
 from fundamentals.retrieval import SourceDocument, document_digest, validate_evidence
 
@@ -46,6 +47,8 @@ def validate_report(report, oracle, request, resources):
     from datetime import date
     errors = []
     finance = report.get("finance", {})
+    if report.get("assessment_policy_version") != ASSESSMENT_POLICY_VERSION:
+        errors.append("assessment_policy_version_mismatch")
     if report.get("status") != "needs_review" or finance.get("status") != "passed":
         errors.append("report_not_unblocked_pending_review")
     if report.get("company_id") != request["company_id"] or report.get("as_of") != request["as_of"]:
@@ -151,6 +154,7 @@ async def execute(args, case, hashes):
         try:
             status = await api("GET", "/api/status", 200)
             check(status["environment"] == "production" and status["model_mode"] == "gateway", "production_gateway")
+            check(status.get("assessment_policy_version") == ASSESSMENT_POLICY_VERSION, "current_assessment_policy")
             check(status.get("allow_real_data") is True and status.get("data_policy") == "approved_sanitized_only", "approved_selected_data_policy")
             result["workflow_version"] = status["workflow_version"]
             dataset = await api("POST", "/api/datasets/import", 201, {
@@ -201,6 +205,8 @@ async def execute(args, case, hashes):
                             result.setdefault("report_validation_errors", {})[run_id] = errors
                         check(not errors, "report_oracle_sources_and_model:" + run_id)
                         finished[run_id] = {"id": run_id, "report_status": report["status"], "strategy": report["strategy"],
+                                            "report_sha256": hashlib.sha256(json.dumps(report, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest(),
+                                            "request_hash": report["request_hash"],
                                             "revision": report["revision"], "metrics_available": report["finance"]["coverage"]["available_metrics"],
                                             "evidence_count": len(report["evidence"]), "model_usage": report["model_usage"]}
                     elif row["status"] not in {"queued", "running", "waiting_review"}:
@@ -214,6 +220,7 @@ async def execute(args, case, hashes):
             result["statistics"] = detail["stats"]
             check(sum(group["samples"] for group in detail["stats"]["groups"].values()) == 2, "statistics_two_samples")
             check(sum(group["rated"] for group in detail["stats"]["groups"].values()) == 0, "no_human_ratings_fabricated")
+            check(sum(group.get("evaluated", 0) for group in detail["stats"]["groups"].values()) == 0, "no_human_evaluations_fabricated")
             result["status"] = "passed_technical_checks_awaiting_human_review"
         except Exception as exc:
             result["status"] = "failed"

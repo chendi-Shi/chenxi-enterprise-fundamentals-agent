@@ -33,7 +33,7 @@ def case():
     resources = [{"id": "fixture-document", "tenant": "fixture", "payload": payload, "content_hash": document_digest(payload)}]
     evidence = retrieve(resources, "FIXTURE", date(2026, 4, 1), "industry demand", limit=3)
     report = {"status": "needs_review", "company_id": "FIXTURE", "as_of": "2026-04-01", "synthetic": False,
-              "finance": finance, "document_conflicts": [], "evidence": evidence,
+              "assessment_policy_version": probe.ASSESSMENT_POLICY_VERSION, "request_hash": "a" * 64, "finance": finance, "document_conflicts": [], "evidence": evidence,
               "assessment": {"status": "available", "observations": [{"citation_id": evidence[0]["chunk_id"],
                                                                         "quote": "synthetic test evidence"}]},
               "model_usage": {"attempt_count": 1, "status": "partial", "totals": None,
@@ -81,7 +81,7 @@ async def test_execution_observes_pair_and_never_submits_approval_or_rating(case
         paths.append((http_request.method, path))
         if path == "/api/status":
             return httpx.Response(200, json={"environment": "production", "model_mode": "gateway", "allow_real_data": True,
-                                            "data_policy": "approved_sanitized_only", "workflow_version": "fixture/4", "tenant": "fixture"})
+                                            "data_policy": "approved_sanitized_only", "workflow_version": "fixture/4", "tenant": "fixture", "assessment_policy_version": probe.ASSESSMENT_POLICY_VERSION})
         if path == "/api/datasets/import":
             return httpx.Response(201, json={"id": "fixture-dataset"})
         if path == "/api/documents/import":
@@ -117,5 +117,5 @@ async def test_execution_observes_pair_and_never_submits_approval_or_rating(case
     assert result["status"] == "passed_technical_checks_awaiting_human_review"
     assert result["max_observed_running"] == 2 and result["observed_overlap"]
     assert not result["human_approval_submitted"] and not result["human_quality_rating_submitted"]
-    assert not any("/review" in path or "/rating" in path for _, path in paths)
+    assert not any("/review" in path or "/rating" in path or "/evaluation" in path for _, path in paths)
     assert "synthetic-local-probe-token" not in args.output.read_text(encoding="utf-8")
