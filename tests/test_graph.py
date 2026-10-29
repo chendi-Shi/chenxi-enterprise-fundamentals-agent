@@ -181,7 +181,8 @@ async def test_known_but_unauthorized_tool_never_executes_or_replans_identity():
     assert calls == []
     assert planner.calls == 1
     assert any(item["status"] == "permission_denied" for item in result["tool_results"])
-    assert result["report"]["status"] == "needs_review"
+    assert result["report"]["status"] == "blocked"
+    assert result["report"]["harness"]["blocked"] is True
 
 
 @pytest.mark.asyncio

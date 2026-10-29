@@ -145,6 +145,37 @@
     }
     return String(metric.value) + (metric.unit ? " " + metric.unit : "");
   }
+  function renderAgentExecution(target, report) {
+    if (!report.react && !report.harness) return;
+    target.append(node("h3", "研究执行与校验"));
+    const react = report.react;
+    if (react) {
+      const reasons = {REQUIRED_TOPIC:"补查必需主题",EMPTY_RESULT_FOLLOWUP:"空结果后补查",TRANSIENT_FAILURE_FOLLOWUP:"临时失败后补查",COVERAGE_ATTEMPTED:"已完成主题尝试",BUDGET_EXHAUSTED:"已达到执行预算",NO_ALLOWED_ACTION:"没有可用动作",PERMISSION_DENIED:"权限不足",HARD_GATE_BLOCKED:"业务校验阻断",PLANNER_LIMIT:"决策纠错达到上限",NO_DOCUMENTS:"没有可用文档",PLAN_REJECTED:"决策未通过校验"};
+      const topics = {business:"业务",margin:"毛利率",cashflow:"现金流",debt:"债务",industry:"行业",valuation:"估值"};
+      const statuses = {success:"引用通过核验",empty:"没有匹配证据",transient_failure:"临时失败",permanent_failure:"不可重试的失败",permission_denied:"权限不足",invalid_evidence:"引用未通过核验",invalid_plan:"决策未通过校验"};
+      target.append(node("p", `ReAct · ${react.version || "版本未提供"} · 结束原因：${reasons[react.stop_reason] || react.stop_reason || "未提供"}`, "muted small"));
+      const unresolved = react.coverage?.unresolved_topics || [];
+      target.append(node("p", unresolved.length ? "仍缺少已核验引用的主题：" + unresolved.map(topic => topics[topic] || topic).join("、") : "本轮主题覆盖记录见详情；引用命中仍需研究员判断是否充分。", unresolved.length ? "callout" : "muted small"));
+      const wrap = node("div", undefined, "table-scroll"), table = node("table"), head = node("thead"), heading = node("tr"), body = node("tbody");
+      for (const title of ["动作", "触发原因", "工具观察"]) heading.append(node("th", title));
+      head.append(heading); table.append(head);
+      for (const step of react.steps || []) {
+        const action = step.action || {}, observation = step.observation;
+        const name = action.kind === "stop" ? "结束检索" : action.kind === "replan" ? "重新决策" : "检索 " + (topics[action.topic] || action.topic || "");
+        const row = node("tr");
+        row.append(node("td", name), node("td", reasons[action.reason_code] || action.reason_code || "未提供"), node("td", observation ? (statuses[observation.status] || observation.status || "未提供") + (observation.result_count ? ` · ${observation.result_count} 条` : "") : "—"));
+        body.append(row);
+      }
+      table.append(body); wrap.append(table); target.append(wrap);
+      details(target, "ReAct 动作、观察与覆盖记录", react);
+    }
+    if (report.harness) {
+      const harness = report.harness;
+      target.append(node("p", `Harness · ${harness.version || "版本未提供"} · ${harness.actions ?? "未知"} 项动作 / ${harness.tool_attempts ?? "未知"} 次工具尝试 · 回执一致性：${harness.verified === true ? "通过" : "未通过或不可用"}`, harness.verified === true ? "muted small" : "callout danger"));
+      target.append(node("p", "Harness 执行回执记录了本次工具调用的约束与结果。执行校验通过不等于研究结论已获批准。", "muted small"));
+      details(target, "Harness 执行回执与预算", report.harness);
+    }
+  }
   function renderReportBody(target, report) {
     target.append(node("p", `报告版本 ${report.revision ?? "未知"} · ${report.synthetic ? "合成测试数据" : "已授权研究资料"} · ${report.confidence?.label || ""}`, "muted small"), node("p", report.conclusion || "未提供结论"));
     if (report.status === "blocked") target.append(node("p", "业务校验已阻断：不能批准或据此形成投资结论。请先解决财务、引用或版本冲突。", "callout danger"));
@@ -170,6 +201,7 @@
     if (!report.evidence?.length) target.append(node("p", "没有通过核验的引用，不补写来源或事实。", "muted"));
     details(target, "版本冲突与历史版本", {conflicts:report.document_conflicts,provenance:report.document_provenance});
     details(target, "上下文预算与未纳入证据", report.context_summary);
+    renderAgentExecution(target, report);
     if (report.trace || report.tool_results) details(target, "执行轨迹与工具结果", {trace:report.trace,tools:report.tool_results});
   }
   function renderRun(run) {

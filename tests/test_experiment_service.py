@@ -211,9 +211,13 @@ async def test_real_graph_pair_records_completion_review_and_revision_bound_qual
         comment="自动接口验收，非研究员评价",
     )
     for run in submitted["runs"]:
+        execution_report = db.get_run_for("team", "owner", run["id"])["result"]["report"]
+        assert execution_report["react"]["version"] == "react-v1"
+        assert execution_report["harness"]["version"] == "harness-v1"
         sample = service.sample(OWNER, study["id"], run["id"])
         assert sample["status"] == "waiting_review"
         assert "strategy" not in sample["report"] and "trace" not in sample["report"]
+        assert "react" not in sample["report"] and "harness" not in sample["report"]
         with pytest.raises(StateConflict):
             service.rate(OWNER, study["id"], run["id"], scores)
         db.queue_review(

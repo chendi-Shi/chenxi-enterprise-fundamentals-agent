@@ -283,7 +283,10 @@ class ExperimentService:
         sanitized = {
             key: value
             for key, value in report.items()
-            if key not in {"strategy", "strategy_version", "trace", "tool_results", "planner_mode"}
+            if key not in {
+                "strategy", "strategy_version", "trace", "tool_results", "planner_mode",
+                "react", "harness",
+            }
         }
         return {
             "run_id": run_id,

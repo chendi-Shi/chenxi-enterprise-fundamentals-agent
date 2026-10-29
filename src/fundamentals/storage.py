@@ -79,6 +79,8 @@ WORK_POLICY_VERSION = "runtime-governance/1"
 
 def canonical_work_key(tenant: str, actor: str, request: dict[str, Any]) -> str:
     """Deduplicate exact authorized work, never a different user's context."""
+    from .harness import AGENT_RUNTIME_VERSION
+
     inputs = {
         key: value for key, value in request.items() if key not in {"trace", "request_id", "idempotency_key"}
     }
@@ -92,6 +94,7 @@ def canonical_work_key(tenant: str, actor: str, request: dict[str, Any]) -> str:
             "workflow_version": WORKFLOW_VERSION,
             "policy_version": WORK_POLICY_VERSION,
             "strategy_version": STRATEGY_VERSION,
+            "agent_runtime_version": AGENT_RUNTIME_VERSION,
         }
     )
 

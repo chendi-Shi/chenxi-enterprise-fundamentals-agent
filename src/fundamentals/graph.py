@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from .assessor import RuleAssessor, validate_assessment
 from .context import ContextBudgetError, ContextPrivacyError, build_context
 from .finance import DCFInputs, FinancialDataset, analyze_financials
+from .harness import ExecutionHarness
 from .model_usage import summarize_usage, track_node_usage
 from .planner import (
     QUERY_CATALOG,
@@ -28,6 +29,16 @@ from .planner import (
     _template,
     planning_candidates,
     required_topics,
+)
+from .react import (
+    FOLLOWUP_QUERIES,
+    REACT_VERSION,
+    ReactAction,
+    ReactObservation,
+    make_observation,
+    planner_context,
+    report_summary,
+    validate_choice,
 )
 from .retrieval import (
     MAX_CANDIDATE_CHUNKS,
@@ -117,12 +128,20 @@ class RetrievalArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
     topic: Literal["business", "margin", "cashflow", "debt", "industry", "valuation"]
     limit: int = Field(default=3, ge=1, le=5, strict=True)
+    query_profile: Literal["base", "followup"] = "base"
     document_types: (
         list[Literal["annual_report", "quarter_report", "transcript", "research_note", "other"]] | None
     ) = Field(default=None, min_length=1, max_length=5)
 
 
 class ResearchState(TypedDict, total=False):
+    react_version: str
+    react_actions: list[dict[str, Any]]
+    react_observations: list[dict[str, Any]]
+    react_pending_result: dict[str, Any]
+    react_pending_action: dict[str, Any]
+    react_stop_reason: str | None
+    harness: dict[str, Any]
     model_usage_events: list[dict[str, Any]]
     strategy_version: str
     request: dict[str, Any]
@@ -260,7 +279,7 @@ def default_registry(*, assessor: Any | None = None, require_audit: bool = False
                 context.resources.get("documents", []),
                 request.company_id,
                 request.as_of,
-                QUERY_CATALOG[args.topic],
+                (FOLLOWUP_QUERIES if args.query_profile == "followup" else QUERY_CATALOG)[args.topic],
                 args.limit,
                 document_types=args.document_types,
                 diversify_sources=request.strategy == "evidence_first",
@@ -406,10 +425,16 @@ def build_graph(
         raise ValueError("Graph identity and context scope do not match")
 
     def assert_binding(state: ResearchState) -> None:
+        if state.get("react_version") not in {None, REACT_VERSION}:
+            raise ValueError("Checkpoint agent runtime version is unsupported")
         if state.get("strategy_version") != STRATEGY_VERSION:
             raise ValueError("Checkpoint snapshot strategy policy version does not match this deployment")
         if state.get("request_hash") != snapshot_hash or state.get("scope_hash") != scope_hash:
             raise ValueError("Checkpoint does not match the authenticated request snapshot")
+        if state.get("react_version") == REACT_VERSION and not isinstance(state.get("harness"), dict):
+            raise ValueError("ReAct checkpoint is missing its execution journal")
+        if state.get("react_version") is None and state.get("harness") is not None:
+            raise ValueError("Legacy checkpoint contains an unbound execution journal")
 
     def tool_context(state: ResearchState, **extra: Any) -> ToolContext:
         return replace(
@@ -427,7 +452,40 @@ def build_graph(
             },
         )
 
+    def execution(state: ResearchState, *, initial: bool = False):
+        if state.get("react_version") == REACT_VERSION or initial:
+            if not initial and not isinstance(state.get("harness"), dict):
+                raise ValueError("ReAct checkpoint is missing its execution journal")
+            return ExecutionHarness(registry, principal, tool_context(state), state=state.get("harness"))
+        if state.get("harness") is not None:
+            raise ValueError("Legacy checkpoint contains an unbound execution journal")
+        return registry
+
+    def executed(executor, update: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(executor, ExecutionHarness):
+            journal = executor.export_state()
+            update["harness"] = journal
+            if journal["blocked"]:
+                reason = (
+                    "PERMISSION_DENIED"
+                    if journal["stop_code"] in {"PERMISSION_DENIED", "DOCUMENT_ACCESS_DENIED"}
+                    else "HARD_GATE_BLOCKED"
+                )
+                update.update(blocked=True, stop=True, react_stop_reason=reason)
+        return update
+
+    def stopped(state: ResearchState, reason: str) -> dict[str, Any]:
+        if state.get("react_version") != REACT_VERSION:
+            return {"stop": True}
+        action = ReactAction(
+            id=f"r{state['revision']}-stop-{state['calls']}", kind="stop", reason_code=reason
+        ).model_dump(mode="json")
+        actions = [item for item in state.get("react_actions", []) if item["id"] != action["id"]]
+        return {"stop": True, "react_stop_reason": reason, "react_actions": actions + [action]}
+
     async def load_data(state: ResearchState):
+        if state.get("react_version") not in {None, REACT_VERSION}:
+            raise ValueError("Checkpoint agent runtime version is unsupported")
         if state and state.get("strategy_version") != STRATEGY_VERSION:
             raise ValueError("Checkpoint snapshot strategy policy version does not match this deployment")
         if state and state.get("scope_hash") != scope_hash:
@@ -440,7 +498,8 @@ def build_graph(
             raise ValueError("Checkpoint does not match the authorized request snapshot")
         revision = state.get("revision", 0)
         args = {"dcf": state.get("dcf_override")}
-        batch = await registry.execute_batch(
+        executor = execution(state, initial=not state)
+        batch = await executor.execute_batch(
             [
                 ToolCall(id=f"r{revision}-financials", name="compute_financials", args=args, required=True),
                 ToolCall(id=f"r{revision}-documents", name="load_documents", args={}, required=False),
@@ -537,7 +596,7 @@ def build_graph(
             gaps.append(f"可选资料分支失败：{document.status}/{document.error_code}；保留已完成财务结果。")
         if documents_available and not documents:
             gaps.append("截至分析日没有可用的授权公司资料；不生成原文解释。")
-        return {
+        update = {
             "request": snapshot,
             "strategy_version": STRATEGY_VERSION,
             "request_hash": snapshot_hash,
@@ -574,17 +633,29 @@ def build_graph(
                 }
             ],
         }
+        if not state or state.get("react_version") == REACT_VERSION:
+            update.update(
+                react_version=REACT_VERSION,
+                react_actions=state.get("react_actions", []),
+                react_observations=state.get("react_observations", []),
+                react_pending_result={},
+                react_pending_action={},
+                react_stop_reason=None,
+            )
+        return executed(executor, update)
 
     async def plan(state: ResearchState):
         assert_binding(state)
         if state["calls"] >= MAX_RESEARCH_CALLS:
-            return {"stop": True}
+            return stopped(state, "BUDGET_EXHAUSTED")
+        executor = execution(state)
+        react = state.get("react_version") == REACT_VERSION
         kwargs = {
             "question": snapshot["question"],
             "company_id": snapshot["company_id"],
             "anomalies": state["finance"].get("anomalies", []),
             "seen_topics": state["seen_topics"],
-            "feedback": state.get("feedback", "") + state.get("planning_feedback", ""),
+            "feedback": state.get("feedback", "") + ("" if react else state.get("planning_feedback", "")),
             "max_calls_remaining": MAX_RESEARCH_CALLS - state["calls"],
         }
         required = required_topics(
@@ -596,6 +667,18 @@ def build_graph(
                 state["evidence"], {topic: QUERY_CATALOG[topic] for topic in required}
             )
             kwargs["lexical_support"] = support
+        policy = None
+        if react:
+            policy = planner_context(
+                required,
+                state.get("react_observations", []),
+                MAX_RESEARCH_CALLS - state["calls"],
+                state["revision"],
+                priority_topics=planning_candidates(required, state["seen_topics"], support),
+            )
+            if policy["stop_reason"]:
+                return executed(executor, stopped(state, policy["stop_reason"]))
+            kwargs["react_context"] = policy
         trace, results, gaps = list(state["trace"]), list(state["tool_results"]), list(state["gaps"])
         permission_denied = False
         try:
@@ -614,7 +697,7 @@ def build_graph(
                 name = value.get("tool")
                 spec = registry.get_spec(name) if isinstance(name, str) else None
                 if isinstance(name, str) and (spec is None or spec.permission not in principal.permissions):
-                    result = await registry.execute(
+                    result = await executor.execute(
                         name,
                         value.get("args", {}),
                         principal,
@@ -629,23 +712,21 @@ def build_graph(
             expected = _template(f"{snapshot['question']} {state.get('feedback', '')}")
             if decision.template != expected:
                 raise ValueError("template_mismatch")
-            missing = set(
-                required_topics(
-                    snapshot["question"], state["finance"].get("anomalies", []), state.get("feedback", "")
-                )
-            ) - set(state["seen_topics"])
-            if decision.topic == "STOP" and missing:
-                raise ValueError("premature_stop")
-            if decision.topic != "STOP" and decision.topic in state["seen_topics"]:
-                raise ValueError("repeated_topic")
-            if decision.topic != "STOP" and decision.topic not in required_topics(
-                snapshot["question"], state["finance"].get("anomalies", []), state.get("feedback", "")
-            ):
-                raise ValueError("topic_outside_request_scope")
-            if decision.topic != "STOP" and decision.topic not in planning_candidates(
-                required, state["seen_topics"], support
-            ):
-                raise ValueError("topic_outside_current_evidence_priority")
+            reason = None
+            if policy is not None:
+                reason = validate_choice(policy, decision.topic, decision.query_profile, decision.reason_code)
+            else:
+                missing = set(required) - set(state["seen_topics"])
+                if decision.topic == "STOP" and missing:
+                    raise ValueError("premature_stop")
+                if decision.topic != "STOP" and decision.topic in state["seen_topics"]:
+                    raise ValueError("repeated_topic")
+                if decision.topic != "STOP" and decision.topic not in planning_candidates(
+                    required, state["seen_topics"], support
+                ):
+                    raise ValueError("topic_outside_current_evidence_priority")
+                if decision.query_profile != "base":
+                    raise ValueError("legacy_query_profile_changed")
             trace.append(
                 {
                     "step": "plan",
@@ -653,13 +734,29 @@ def build_graph(
                     "detail": f"受控计划选择：{decision.topic}；模型不能变更身份、公司、日期或数值。",
                 }
             )
-            return {
-                "decision": {"template": decision.template, "topic": decision.topic},
+            update = {
+                "decision": {
+                    "template": decision.template,
+                    "topic": decision.topic,
+                    "query_profile": decision.query_profile,
+                },
                 "stop": decision.topic == "STOP",
                 "trace": trace,
                 "tool_results": results,
                 "planning_feedback": "",
             }
+            if react:
+                action = ReactAction(
+                    id=f"r{state['revision']}-research-{state['calls']}",
+                    kind="retrieve",
+                    topic=decision.topic,
+                    query_profile=decision.query_profile,
+                    reason_code=reason,
+                ).model_dump(mode="json")
+                update.update(
+                    react_pending_action=action, react_actions=state.get("react_actions", []) + [action]
+                )
+            return executed(executor, update)
         except (ValueError, TypeError, TimeoutError, AttributeError, RuntimeError):
             # No raw provider message, proposed number, secret, or arbitrary
             # rationale is copied into the report.
@@ -675,7 +772,7 @@ def build_graph(
             )
             if stop:
                 gaps.append("规划边界未通过，已停止补查；保留验证过的结果，需人工处理。")
-            return {
+            update = {
                 "stop": stop,
                 "decision": {},
                 "replans": state["replans"] if stop else state["replans"] + 1,
@@ -687,13 +784,34 @@ def build_graph(
                     "与尚未查询的合法主题，禁止指定工具或提前结束。"
                 ),
             }
+            if react:
+                identifier = f"r{state['revision']}-plan-{state['replans']}"
+                action = ReactAction(id=identifier, kind="replan", reason_code="PLAN_REJECTED")
+                observation = ReactObservation(
+                    action_id=identifier,
+                    status="permission_denied" if permission_denied else "invalid_plan",
+                    error_code="PERMISSION_DENIED" if permission_denied else "PLAN_REJECTED",
+                )
+                update.update(
+                    react_actions=state.get("react_actions", []) + [action.model_dump(mode="json")],
+                    react_observations=state.get("react_observations", [])
+                    + [observation.model_dump(mode="json")],
+                    react_stop_reason=("PERMISSION_DENIED" if permission_denied else "PLANNER_LIMIT")
+                    if stop
+                    else None,
+                )
+            return executed(executor, update)
 
     async def research(state: ResearchState):
         assert_binding(state)
         topic = state["decision"]["topic"]
-        result = await registry.execute(
+        executor = execution(state)
+        args = {"topic": topic, "limit": 3}
+        if state.get("react_version") == REACT_VERSION:
+            args["query_profile"] = state["decision"].get("query_profile", "base")
+        result = await executor.execute(
             "retrieve_documents",
-            {"topic": topic, "limit": 3},
+            args,
             principal,
             tool_context(state),
             call_id=f"r{state['revision']}-research-{state['calls']}",
@@ -722,7 +840,7 @@ def build_graph(
         else:
             invalid_output = result.status == "success"
             gaps.append(f"{topic} 可选补查失败：{result.status}/{result.error_code}；保留其他分支结果。")
-        return {
+        update = {
             "pending_evidence": pending,
             "calls": state["calls"] + 1,
             "seen_topics": state["seen_topics"] + [topic],
@@ -739,16 +857,20 @@ def build_graph(
                 }
             ],
         }
+        if state.get("react_version") == REACT_VERSION:
+            update["react_pending_result"] = _summary(result)
+        return executed(executor, update)
 
     async def evidence_gate(state: ResearchState):
         assert_binding(state)
+        executor = execution(state)
         candidates = list(
             {
                 (item.get("doc_id"), item.get("chunk_id")): item
                 for item in state["evidence"] + state["pending_evidence"]
             }.values()
         )
-        result = await registry.execute(
+        result = await executor.execute(
             "validate_evidence",
             {},
             principal,
@@ -761,7 +883,7 @@ def build_graph(
         gaps = list(state["gaps"])
         if not passed:
             gaps.append("引用门禁未通过，拒绝将待验证片段写入报告。")
-        return {
+        update = {
             "evidence": candidates if passed else state["evidence"],
             "pending_evidence": [],
             "blocked": state["blocked"] or not passed,
@@ -776,6 +898,21 @@ def build_graph(
                 }
             ],
         }
+        if state.get("react_version") == REACT_VERSION:
+            observation = make_observation(
+                state["react_pending_action"],
+                state["react_pending_result"],
+                state["pending_evidence"],
+                passed and not state["blocked"],
+            )
+            update.update(
+                react_observations=state.get("react_observations", []) + [observation],
+                react_pending_action={},
+                react_pending_result={},
+            )
+            if observation["status"] == "permission_denied":
+                update.update(stop=True, react_stop_reason="PERMISSION_DENIED")
+        return executed(executor, update)
 
     async def assess(state: ResearchState):
         assert_binding(state)
@@ -787,7 +924,8 @@ def build_graph(
                     "limitations": ["没有通过门禁的可用片段，未执行模型定性解读。"],
                 }
             }
-        result = await registry.execute(
+        executor = execution(state)
+        result = await executor.execute(
             "assess_evidence", {}, principal, tool_context(state), call_id=f"r{state['revision']}-assessment"
         )
         assessment = {
@@ -809,20 +947,23 @@ def build_graph(
             gaps.append("定性模型解读未通过，需人工阅读原文。")
         if context_summary.get("requires_more_evidence"):
             gaps.append("上下文预算未纳入全部引用；原始引用已保留，可据此补查，不能把缺失内容当作不存在。")
-        return {
-            "assessment": assessment,
-            "context_summary": context_summary,
-            "gaps": gaps,
-            "tool_results": state["tool_results"] + [_summary(result)],
-            "trace": state["trace"]
-            + [
-                {
-                    "step": "assessment",
-                    "status": assessment.get("status", "failed"),
-                    "detail": "模型仅暂定解释已核验的引用片段，不参与财务计算。",
-                }
-            ],
-        }
+        return executed(
+            executor,
+            {
+                "assessment": assessment,
+                "context_summary": context_summary,
+                "gaps": gaps,
+                "tool_results": state["tool_results"] + [_summary(result)],
+                "trace": state["trace"]
+                + [
+                    {
+                        "step": "assessment",
+                        "status": assessment.get("status", "failed"),
+                        "detail": "模型仅暂定解释已核验的引用片段，不参与财务计算。",
+                    }
+                ],
+            },
+        )
 
     def report(state: ResearchState):
         assert_binding(state)
@@ -881,10 +1022,34 @@ def build_graph(
                 "规则模式不是已接入大模型。",
             ],
         }
-        return {"report": output, "gaps": gaps}
+        update = {"report": output, "gaps": gaps}
+        if state.get("react_version") == REACT_VERSION:
+            reason = state.get("react_stop_reason") or (
+                "HARD_GATE_BLOCKED"
+                if state["blocked"]
+                else "NO_DOCUMENTS"
+                if not state["documents_available"]
+                else "BUDGET_EXHAUSTED"
+                if state["calls"] >= MAX_RESEARCH_CALLS
+                else "COVERAGE_ATTEMPTED"
+            )
+            stop_update = stopped(state, reason)
+            update.update(stop_update)
+            required = required_topics(
+                snapshot["question"], state["finance"].get("anomalies", []), state.get("feedback", "")
+            )
+            output["react"] = report_summary({**state, **stop_update}, required)
+            executor = execution(state)
+            output["harness"] = executor.summary()
+            update = executed(executor, update)
+        return update
 
     def review(state: ResearchState):
         assert_binding(state)
+        # Resume approval must verify the same journal as execution; a corrupt
+        # dict is not permission to reset cumulative admission counters.
+        if state.get("react_version") == REACT_VERSION:
+            execution(state)
         answer = ReviewDecision.model_validate(
             interrupt(
                 {

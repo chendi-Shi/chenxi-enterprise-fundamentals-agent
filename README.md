@@ -18,6 +18,7 @@
 - [企业正式验收缺口](docs/ENTERPRISE_ACCEPTANCE.md)
 - [可靠性修复、容器与最新云端验收](docs/RELIABILITY_ACCEPTANCE.md)
 - [新仓库与线上部署的对应关系](docs/REPOSITORY_HANDOFF.md)
+- [ReAct 智能体循环与 Harness 执行、评测层](docs/REACT_HARNESS.md)：本地完整回归 519 passed / 8 skipped，最终离线评测 17/17 通过；新镜像、容量及部署仍待验收，不是 React UI。
 
 ## 代码入口
 

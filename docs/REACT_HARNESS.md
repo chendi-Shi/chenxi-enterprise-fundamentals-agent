@@ -1,0 +1,111 @@
+# ReAct 智能体循环与 Harness 执行、评测层
+
+更新日期：2026-10-29。这里的 **ReAct 是智能体的决策—行动—观察循环**，本项目实现受限变体；本次没有改为 React 前端。新增能力已实现并取得下述本地专项证据，尚未部署。线上仍是 [VERIFICATION.md](VERIFICATION.md) 记录的 `ee1806c` / `fundamentals-python/4`；不能将该版本已有的 31/27 项公网检查当作新 ReAct/Harness 的发布证据。
+
+## 各层分别做什么
+
+| 层 | 职责 | 不应从该层推出的结论 |
+|---|---|---|
+| ReAct 决策循环 | 从可信任务和已验证观察中选择下一项允许的行动，执行后记录观察，再决定继续、有限补查或停止 | 不是任意工具执行权，不是模型隐藏思维链的导出，也不保证解释语义或因果为真 |
+| LangGraph | 保留现有节点编排、持久检查点、中断与审校恢复，将每一步状态串起来 | 框架本身不提供财务口径、用户权限和来源真实性保证 |
+| 执行 Harness | 为工具执行提供统一的受限入口，保留执行状态、尝试及资源边界，供循环读取可核验结果 | 不是能回滚任意外部副作用的沙盒，不能把超时当成远端绝未执行 |
+| 评测 Harness | 在固定合成输入和可控失败下检查工具执行、依赖、重放、治理及结果契约；循环行为另由 ReAct/图测试核验 | 自动断言不是研究员盲评、真实业务正确率、企业认证或 A/B 胜负 |
+
+## 循环中真正反馈给模型的内容
+
+新任务使用 `react-v1` 状态；动作和观察有固定 schema。决策理由是短的代码枚举，表示“覆盖未查主题”“按允许条件补查”等可审计用途，不是自由生成的长推理正文。观察来自已执行工具及独立引用核验，只带状态、固定错误码、计数和经过验证的 citation ID。资料正文、财务数值、权限和凭证不混进这些观察字段。
+
+```mermaid
+flowchart LR
+  S[固定研究快照与门禁] --> D[读取可信观察并选择允许动作]
+  D --> H[Harness 与工具注册表校验执行]
+  H --> O[验证输出与引用，形成结构化观察]
+  O --> D
+  D --> F[停止原因与已验证结果]
+  F --> R[定性解读及报告，进入人工审校]
+```
+
+循环继续沿用确定性财务计算、原始快照绑定、公司/PIT 过滤、版本冲突、工具权限和引用门禁。模型不能用一个结构正确的动作修改身份、财务输入、DCF 假设或扩大资料授权。财务核心或引用门禁失败仍阻断，不能靠把失败标成“可选”绕过。
+
+每个报告修订轮次的研究工具调用最多 6 次、规划纠错最多 2 次，整个任务允许人工修订最多 2 次。每轮每个主题最多一次额外 followup，且只在允许的空结果或暂时失败观察后发生；必须给尚未检索的必查主题保留预算，不能通过循环反复搜索同一主题而挤掉必查项。工具注册表自身的有限重试、模型结构校验重试和图层补查是不同概念，实际尝试要分别记录，不能把多次真实调用合并伪装为一次。
+
+报告中的结构化循环记录用于回答“选了什么、工具实际返回什么、为何停止”，不会把模型自己声称“成功”当成观察。已有财务、证据、缺口和人工审校字段继续保留；停止不表示资料完整或报告获准使用。
+
+结构定义见 [react.py](../src/fundamentals/react.py)，模型适配见 [planner.py](../src/fundamentals/planner.py)。每项动作含 `id`、`kind`、`topic`、`query_profile`、`reason_code`；`kind` 为 retrieve/replan/stop，检索只能使用服务端 base/followup 查询词表。观察含 `action_id`、主题/查询配置、`status`、固定 `error_code`、`result_count`、`evidence_ids`、`attempts`。
+
+`report.react` 的 `coverage` 区分 `required_topics`、`attempted_topics`、`evidence_topics` 和 `unresolved_topics`：尝试过一个主题不等于找到证据，找到可精确引用的片段也不等于业务证据充分。`COVERAGE_ATTEMPTED` 不能译为“事实已证实”；`BUDGET_EXHAUSTED` 不能译为“研究已完整”。
+
+## Harness 如何限制执行和恢复
+
+[harness.py](../src/fundamentals/harness.py) 中的 `ExecutionHarness` 是服务器创建的工具执行入口，继续委托 [ToolRegistry](../src/fundamentals/tools.py) 做工具 schema、权限、审计、依赖关系和并行控制；不是操作系统隔离环境。它绑定 tenant、subject、run 和固定请求的哈希，恢复时核对版本、政策及执行回执。
+
+| 默认限制 | 计算口径 |
+|---|---|
+| 64 个 action | 当前任务所有修订累计的 Harness 执行回执上限，不是允许模型补查 64 次；ReAct 每轮仍最多 6 次研究调用 |
+| 96 次 tool attempt | 每次处理器尝试单独记账，含注册表内部重试；不等于模型 HTTP 请求数，也不是金额预算 |
+| 720 秒活动节点累计时间 | 记录实际活动节点耗时，不计算等待研究员审校的时间；外层 worker 每次运行的默认 360 秒预算和各层 I/O 限制仍有效，不是 720 秒端到端 SLA |
+| 2,000,000 字节 Harness journal | 限制执行日志，不是整个 LangGraph 检查点或原始资料的体积限制；超限停止新增执行并返回明确门禁错误 |
+
+回执绑定 action ID、工具、参数/依赖哈希、结果哈希及前一回执哈希。已保存的同 ID、同指纹动作可以重放结果；不同指纹不能挪用旧成功，并发中的相同 ID 也不能再执行一次。重放仍须经过生产实时权限/审计回调，不能因为命中回执就越权读取。
+
+完整工具结果只保存在私有图检查点；报告摘要记录哈希、状态、错误、尝试及重放次数，不复制参数或结果正文。`report.harness.verified` 来自 `verify_summary()` 对摘要和回执链的一致性检查，状态与错误码也纳入哈希。它**不是数字签名、外部不可篡改审计、对数据库管理员的防护或财务正确性认证**。数据库所有权、实时权限、租约 fencing、生产审计和日额度仍是另外的必要控制。
+
+进程在回执进入 checkpoint 前崩溃，尚未提交的只读动作可能再次执行；取消也可能不能即时终止线程或已发送的模型请求。因此 Harness 不承诺任意外部副作用 exactly-once、零重复费用或完整供应商账单。跨用户长期记忆不会因这个执行日志而开放。
+
+## 上下文压缩和原始资料保护
+
+ReAct 不放开已有 [context.py](../src/fundamentals/context.py) 边界：
+
+- 公司、分析日、口径、问题、假设、反馈和未解决冲突原样固定；固定部分放不下就明确失败，不削减数字或改写假设。
+- 定性解读 payload 默认预算为 6,000 个 UTF-8 字节计数单位，最多 8 段证据、每段最多 1,000 字符、12 项代码生成的历史事件。这是 payload 的保守计数，不是供应商实际 token 或整个请求窗口。
+- 历史只保留动作、状态、引用等代码字段，不让模型自由摘要财务数字或来源正文。证据整条纳入或排除，并保留原引用及排除记录。
+- 检索语料的 4,000 块硬门禁先完整核验快照和版本关系；超限不会只取前面部分并隐藏后续冲突。原始资料仍保存在授权资源快照中。
+- 引用必须属于本次实际送入解读器的证据；某片段被预算排除后，不能在模型结论中继续引用。模型精确引用仍不证明该解释与原意相符。
+
+受控观察只是给下一步行动提供有限反馈，不替代解读器已有的 ContextPacket，也不将省下的上下文字节冒充计费 token。计费仍只使用经过校验的真实 provider usage；缺失不算零，金额无可靠依据时不可用。
+
+## 旧 v4 任务、报告与去重
+
+工作流版本、研究请求 schema、请求哈希及原执行政策不因这次功能添加而改写。服务端的运行版本参与新提交的 canonical work key，使新建任务能够使用 ReAct；这个版本不是客户端可选的权限或自由参数。
+
+已有 `run_id`、显式旧 idempotency key 的重放及不带 `react_version` 的旧 v4 检查点保留 legacy 路径。已待审报告不补造 ReAct 历史，不因部署自动重新调用模型、批准或评分；旧报告的读取、修订与批准仍需原身份、快照和修订号校验。服务端 `agent_runtime_version=react-harness/1` 参与新提交的 canonical work key，普通新提交可以建立新版本工作，不会直接把旧版结果计为新循环的成功；显式旧 key 仍保留原幂等语义。
+
+这里的兼容专指仍满足既有执行政策的 v4。更早的 v2/v3 或政策不匹配检查点仍按现有门禁处理；不能把“旧 v4 兼容”写成任意旧任务都可恢复。
+
+## 本地操作与可复现评测
+
+安装项目依赖后，在项目根目录执行。以下命令使用 Windows 虚拟环境；Linux 将解释器路径改为 `.venv/bin/python`。
+
+```powershell
+.venv\Scripts\python.exe -X utf8 -m pytest tests/test_react.py tests/test_react_graph.py tests/test_harness.py -q
+.venv\Scripts\python.exe -X utf8 scripts/evaluate_harness.py --output outputs/harness-evaluation-local.json
+```
+
+CLI 见 [evaluate_harness.py](../scripts/evaluate_harness.py)，固定评测定义见 [harness_eval.py](../src/fundamentals/harness_eval.py)，相关测试见 [test_react.py](../tests/test_react.py)、[test_react_graph.py](../tests/test_react_graph.py)、[test_harness.py](../tests/test_harness.py) 和 [test_graph.py](../tests/test_graph.py)。输出文件若已存在，CLI 拒绝覆盖；复跑应更换文件名，保留此前失败记录。退出码 0 表示全部固定案例断言通过，1 表示至少一项失败。
+
+评测无需 token 或模型配置，不调用外部模型，不连接生产库，也没有 live 开关。17 个案例覆盖：未知工具、越权、参数语义、身份覆盖、可选依赖失败、核心失败、只读重试、写操作不重试、action/attempt 预算、检查点重放及冲突、私有范围、回执不一致、执行期限、审计失败即拒绝、SQLite 持久预算/撤权，以及并发 canonical 去重/租约提交校验。工具处理器使用固定合成结果；治理案例中的 provider effect 也是脚本事件。
+
+JSON 输出记录 `suite_version`、`harness_version`、相关源码 SHA-256、`mode=offline_scripted`、`data_basis=synthetic_only`、`real_model_calls=0`、逐案例断言与汇总。检查点恢复和本地 SQLite 成功不证明生产 PostgreSQL、供应商或托管服务可用；`passed` 仅指这些已声明断言通过，不是投资结论正确率。
+
+## 本轮已确认的证据与未完成项
+
+| 证据 | 本地结果及适用范围 |
+|---|---|
+| 完整 Python 回归 | `.venv\Scripts\python.exe -m pytest -q`：519 passed、8 skipped、13 项第三方 deprecation warnings，84.91 秒；证据 `outputs/react-harness-pytest.txt`。跳过项不算通过，不与以下专项数量相加 |
+| 最终源码静态检查 | Ruff `--select E,F,I` 通过；完整回归后仅增加两行 lint 注解、重命名测试局部变量，不改变运行行为 |
+| ReAct、图、规划与实验回归 | `.venv\Scripts\python.exe -m pytest tests/test_react.py tests/test_react_graph.py tests/test_graph.py tests/test_planner.py tests/test_experiments.py -q`：83 passed，12.28 秒；其中 ReAct 两文件共 17 项，验证空结果后真实切换查询、暂时失败后有限补查、引用失败阻断、修订累计和日志缺失拒绝，不是 83 份真实投研报告 |
+| 固定离线 Harness 评测 | 最终源码重新执行后 `outputs/harness-evaluation-release.json`：17/17 案例通过，真实模型调用为 0；先前 `harness-evaluation-20261029-integration.json` 和 `harness-evaluation-20261029-checkpoint-bounds.json` 保留为历史，不用旧源码哈希替代当前记录 |
+| Harness 边界专项 | `tests/test_harness.py`：34 passed，2.20 秒；含小预算下拒绝记录仍能恢复、并行结果预留和尝试计数的新增测试 |
+| 最终联合专项复跑 | 上述三文件 pytest 命令：51 passed，13 warnings，10.11 秒；在日志大小边界修复后共同验证 ReAct、实际图和 Harness。这与 83 项回归有重叠，不累加成独立覆盖数量 |
+| 旧 v4 跨进程恢复 | 最终源码复跑 `outputs/react-upgrade-final-compatibility.json` 通过：旧提交 `170f1ae` 的 worker 保存合成 SQLite 检查点并退出，当前 worker 恢复后模拟批准成功；财务、工具结果、usage 和 request hash 保留，审计链有效，恢复模型调用为 0。先前 `react-upgrade-compatibility.json` 保留为历史 |
+| Java 构建与回归 | 本轮本地 Docker 构建阶段及 40 项 Java 测试通过；不代替 Python 新循环测试、完整镜像容量或云端验证 |
+
+上述原始输出保存在本地验收目录，未随仓库公开。跨进程恢复测试的“批准”仅为合成程序操作，**不是对任何真实报告的人审批准**。新 ReAct/Harness 的完整 Python 回归已完成，新镜像仍在构建，后续容量和云端部署尚未完成；须分别补充实际结果，不能复用旧版本的通过记录。
+
+本轮复核曾发现：超限后用错误回执替换大结果，错误回执本身仍可能超过 journal 预算，导致保存后无法用同预算恢复。现已在执行前为并行中的拒绝回执及元数据预留空间，返回后重新核对其他在途预留，导出再做硬校验；不能把“返回失败码”误当作“状态一定可恢复”。这项修复仍属于本地证据。
+
+## 业务限制
+
+新代码尚未部署。本轮离线执行安全评测没有调用真实模型证明效果，也没有提交任何人审评分或批准；若后续进行模型或云端验证，应单独记录实际版本、用量和结果。
+
+当前 Kioxia 两份真实报告保持待审，四项 P2 仍需研究员判断。ReAct 和 Harness 可以让路径、失败、预算与结果契约更可观察，不能自动关闭这些语义问题、完成真实 A/B、提供生产 SLA，或改变免费托管、真实资料授权和 owner 无管理员权限的决定。

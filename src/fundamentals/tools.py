@@ -119,6 +119,7 @@ class BatchResult(BaseModel):
 
 
 AuditCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
+AttemptCallback = Callable[[str, str | None, int], Awaitable[None] | None]
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,7 @@ class ToolContext:
     resources: Mapping[str, Any] = field(default_factory=dict)
     audit: AuditCallback | None = None
     dependencies: Mapping[str, ToolResult] = field(default_factory=dict)
+    before_attempt: AttemptCallback | None = None
 
     def __post_init__(self) -> None:
         if not _identity(self.tenant) or not _identity(self.request_id):
@@ -421,6 +423,10 @@ class ToolRegistry:
             limit = spec.max_attempts if spec.read_only else 1
             for attempt in range(1, limit + 1):
                 try:
+                    if context.before_attempt is not None:
+                        admission = context.before_attempt(name, call_id, attempt)
+                        if inspect.isawaitable(admission):
+                            await admission
                     data = await asyncio.wait_for(
                         spec.handler(args, principal, context), timeout=spec.timeout_seconds
                     )
@@ -485,6 +491,8 @@ class ToolRegistry:
         calls: Sequence[ToolCall],
         principal: Principal,
         context: ToolContext,
+        *,
+        dispatcher: Callable[..., Awaitable[ToolResult]] | None = None,
     ) -> BatchResult:
         if len(calls) > 64:
             raise BatchValidationError("Batch exceeds 64 tool calls")
@@ -545,7 +553,8 @@ class ToolRegistry:
                     for dependency, result in zip(call.depends_on, predecessor_results)
                 },
             )
-            return await self.execute(call.name, call.args, principal, child_context, call_id=call.id)
+            execute = dispatcher or self.execute
+            return await execute(call.name, call.args, principal, child_context, call_id=call.id)
 
         for call in parsed:
             tasks[call.id] = asyncio.create_task(evaluate(call))
