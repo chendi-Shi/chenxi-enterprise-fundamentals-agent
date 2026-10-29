@@ -1,6 +1,6 @@
 # 本次验证记录
 
-历史验证起始日期：2026-10-28；最新更新：2026-10-29。开头表格是早期合成验收；v3、真实官方样本及后续发布分别记录。**最新运行版本及 31 项只读、27 项新合成任务真实模型验证见本文最后一节**，不以早期记录覆盖当前状态。
+历史验证起始日期：2026-10-28；最新更新：2026-10-29。开头表格是早期合成验收；v3、真实官方样本及后续发布分别记录。**当前线上提交 bc252618 的界面小修已 Live，36 项只读与浏览器复验通过；ReAct 后端基线 145d5c7 的 31 项只读及 38 项真实模型检查独立保留**。ee1806c 的 31/27 项属于更早发布，不以早期记录覆盖当前状态。
 
 | 项目 | 结果 | 范围 |
 |---|---|---|
@@ -141,3 +141,43 @@ Render 部署 `dep-dbhaar88v5cc73ftnpv0` 对应运行提交 **`ee1806c0475a2de4d
 新增托管费用为 0，Render Free 仍会休眠；本次真实模型请求按量计费，具体金额未知，不能再称本轮零模型费用。Northflank 注册页停在 Connecting，未确认注册成功、未授权仓库、未部署服务或迁移真实数据。既有资料目的地、预算和 owner 无管理员权限的决定保持。
 
 新交付仓库此前代码同步为 `f717522`，运行版本以上述旧部署仓库 `ee1806c` 为准。后续最终文档及测试专用提交由交接记录另记，不改变已部署 runtime。**正式研究员质量签批、四项 P2 裁定、真实问题集 A/B 评价、持续运行目标和持续灾备仍未完成。**
+
+## 2026-10-29：ReAct/Harness 已发布，31 项只读与 38 项真实模型技术检查通过
+
+运行提交为 **`145d5c7a6b0875355a828c5b92db11a41dae19aa`**，Render 部署 `dep-dbhbdgm1egvs73f3d0l0` 于 **2026-10-29 11:03:03 Asia/Shanghai** 显示 Live，日志及截图 `outputs/render-react-harness-live.png` 已核对。新交付仓库对应源码为 **`20d9205ebe244113f36ee0e5de94c5998e3cd255`**；后续文档提交不改变 runtime。工作流仍为 `fundamentals-python/4`，新任务运行模式为 `react-v1` / `react-harness/1`，旧 v4 检查点继续 legacy 路径。事实索引为 ignored `outputs/react-harness-release.json`，本地镜像摘要不冒充 Render 镜像摘要。
+
+| 本轮证据 | 已确认结果 | 边界 |
+|---|---|---|
+| 完整 Python 回归 | 519 passed、8 skipped、13 项第三方 deprecation warnings，84.91 秒；`react-harness-pytest.txt` | skip 不算通过；后续仅两行 lint 注解和测试变量改名不改运行行为，Ruff E/F/I 通过 |
+| 最终 Java 构建 | Docker `java-build` 阶段 48 项测试通过，0 failure/error/skip | 包含真实 HTTP/1.1 上游、无 Upgrade、7 种异常输入归入 4 类诊断以及日志不含敏感正文测试；保留 5/20 秒超时与 6 准入，不声称已确定之前 503 根因 |
+| 离线 Harness | `harness-evaluation-release.json`：17/17 通过，0 模型调用 | 固定合成执行安全测试；不是投研语义正确率 |
+| 旧 v4 跨进程恢复 | `react-upgrade-final-compatibility.json`：通过，恢复模型调用 0 | 旧 worker 写 SQLite 后退出、新 worker 恢复；财务/工具/usage/请求哈希保持，审计有效，批准是合成模拟 |
+| 最终镜像受限容量 | 10/10 待审、0 工具失败、10 去重/10 跨人拒绝，领取 10/峰值 2 | 512 MiB / 0.1 CPU；数据库在预算外；规则模式零模型调用 |
+
+最终本地镜像为 `sha256:166088a7fc39771e5bc0a2a7a0f3de3a210c3a1caa5b0c6e200968aa393bcfdc`。`outputs/react-harness-capacity-final-9d878d4a0e5f.json` 记录冷启动 174.598 秒，任务至待审 42.566–117.502 秒、中位 85.552 秒，峰值 278.105 MiB，无 OOM；308 个逻辑请求实际尝试 379 次，71 次明确 `gateway_busy` 均有界重试，最多 7 次尝试、无耗尽。这不是零 HTTP 错误、云端吞吐或正式 SLA。
+
+失败历史继续保留：首个候选两次重复 POST 返回 `503 python_service_unavailable`，探针未自动重放这些结果不确定的写入（`react-harness-capacity-f1dd9e29f29d.json`）。同镜像诊断复跑虽通过，单次数据库/CPU 采样也不能追溯证明此前根因。随后明确 HTTP/1.1 并增加固定类别诊断，未加超时、重试或并发；最终独立镜像通过不删除旧失败。
+
+发布前预检在 02:40:13 与 02:57:53 UTC 两次出现 ReadTimeout，分别保存在 `react-cloud-preflight-first-timeout.json`、`react-cloud-preflight-second-timeout.json`；02:59:04 UTC 的 `react-cloud-preflight.json` 才通过。免费实例唤醒/休眠边界仍需保留，不把预检通过或随后上线当作持续可用性保障。
+
+### 绑定此运行提交的实际云端结果
+
+`outputs/post-deploy-react-harness.json` 的 **31/31 只读检查通过**：既有 Kioxia 两份真实报告字节保持、仍为待审、0 真人评分/批准，原 owner 无管理员权限；身份、数据政策及前端版本等检查通过。此次只读检查没有模型调用，私人任务和资料标识不写入仓库。
+
+`outputs/live-react-harness-dep-dbhbdgm1egvs73f3d0l0.json` 的 **38/38 检查通过**，使用一个新合成任务，脚本检查时段为 **03:03:58.913–03:04:28.977 UTC**。实际 `deepseek-flash` 请求 5 次（planner 4、assessor 1），provider usage 为输入 **6,550**、输出 **648**、合计 **7,198 token**，available、缺失 0；金额 unavailable，不估算为零。财务及必要工具成功，5 条定性观察通过精确引用校验，报告 `needs_review`，未批准；同人重复提交保持原结果与状态，另一身份读取拒绝。
+
+本次 ReAct 记录 4 个研究动作与 4 项配对观察，随后以 `COVERAGE_ATTEMPTED` 停止；全部是 base 查询，不把正常成功样本当成云端 followup 故障注入覆盖。Harness 摘要为 11 actions、11 attempts、0 replay、blocked=false、verified=true，且本地 `verify_summary` 复核通过。哈希一致性不是签名或财务真值，引用存在不是业务证据充分，成功停止不等于人审批准。
+
+本次新模型请求按量付费，金额未知；新增托管费用为 0。两次云端预检超时、首个候选两次 503 和免费实例休眠仍是限制。旧真实 A/B 未重跑、未评分、未批准，没有策略优胜结论；四项 P2、正式 SLA、持续灾备和责任安排继续待完成。
+
+### 浏览器实际发现与最终界面小修发布
+
+在上述 API 检查通过后，浏览器首次登录的任务列表出现 `rows is not iterable`，点击刷新任务后列表恢复正常。现场没有保存当时原始响应，因此不能断定它来自 JSON 解析失败或某个网络根因。源码可确认的边界缺口是：API 辅助函数把解析失败吞为 `{}`，列表又缺少数组形状校验，异常对象可能导致英文 JavaScript 错误并清空旧列表。
+
+后续修补明确处理响应解析和列表形状错误、保留旧列表，不增加写操作自动重试。它只涉及静态前端，不改变 ReAct/Harness 后端；这项防护补强不等于已经证明首次错误的网络或解析根因，不能用本节 31/38 项接口检查替代页面验证。
+
+当前运行提交为 **`bc2526182534d77c3df3d8784593cfe2b399e57f`**，对应交付源码 **`d5c9144ab6ade2db0eaa4163f71e28cc1a3f8daf`**，只修改 app.js 与源码清单，Python/Java 业务源码、预算、权限未改。完整本地 Docker 构建、48 项 Java 复跑及 Node 语法检查通过；构建日志 `outputs/react-harness-ui-build.txt`，镜像 `sha256:cd3ca2546b655769864b57acd6eb971ea845440a70cca4010f1889a4ba93ecbb`。Render 部署 `dep-dbhbls08v5cc7381fe00` 于 **2026-10-29 11:20:45 Asia/Shanghai** Live。后续文档提交不改变此 runtime；容量和真实模型结果仍绑定 145d5c7/166088a 基线，没有为纯界面修改重复调用付费模型。
+
+`outputs/post-deploy-react-harness-ui.json` 为 **36/36 只读检查通过、0 模型调用**，包括原合成报告完整保持且继续待审。实际 Edge 与应用内浏览器全新刷新、owner 登录后任务列表正常，打开既有合成报告可见 4 个主题检索与观察、停止原因，以及 `Harness · harness-v1 · 11 项动作 / 11 次工具尝试 · 回执一致性：通过`，仍处于人工审校等待状态。截图为 `outputs/render-react-harness-ui-live.png` 与 `outputs/react-harness-live-report.png`，不随源码交付；本次没有批准或评分。
+
+这次新加载成功是浏览器复验事实，不证明首次错误根因已确定或免费服务不会再次超时。全部历史失败、受控试点范围、真实 A/B 待审与正式生产未放行状态继续保留。

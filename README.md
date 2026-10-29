@@ -2,13 +2,15 @@
 
 主工程为 **Java 21 / Spring Boot 3.5 + Python / LangGraph 1.2 + FastAPI + PostgreSQL**。Java 提供网页、认证和接口授权；Python 负责持久化研究图、财务计算、结构化检索、上下文预算和人工审校。模型使用 DeepSeek，服务部署于 Render，数据与检查点保存在 Neon PostgreSQL。
 
-**v4 已实际上线：[打开晨曦基本面 Agent](https://chenxi-fundamentals-free.onrender.com)**。最新运行提交 `ee1806c0475a2de4db720ed0ab2668516337d3b4` 于 **2026-10-29 09:48:54（Asia/Shanghai）** 发布。部署后 31 项只读检查通过，另一个新合成任务的真实 DeepSeek 验证 27 项通过，既有真实配对报告完整保留。当前是需要每人独立令牌登录的受控试点，尚未完成企业正式生产验收。
+**v4 的 ReAct/Harness 更新已实际上线：[打开晨曦基本面 Agent](https://chenxi-fundamentals-free.onrender.com)**。当前运行提交 `bc2526182534d77c3df3d8784593cfe2b399e57f` 于 **2026-10-29 11:20:45（Asia/Shanghai）** 发布，只补强静态页面的响应处理，36 项只读复验通过、没有新增模型调用。ReAct 后端基线 `145d5c7` 在 11:03:03 发布，其 31 项只读和一个新合成任务的 38 项真实 DeepSeek 检查通过；旧真实配对与新合成报告均保留待审。当前是需要每人独立令牌登录的受控试点，尚未完成企业正式生产验收。
+
+浏览器全新加载、登录、任务列表及既有报告显示已复验通过；首次列表错误与刷新恢复的历史保留，未采集原始响应，不能声称已确定其网络根因。
 
 本目录 **v4（`fundamentals-python/4`）** 包含个人令牌、持久化配对/分桶实验、真实模型用量、上下文预算、运行时撤权与配额、管理员告警收件箱，以及加密备份/隔离恢复工具。已获批官方年报案例的两份真实 DeepSeek 报告，各有 14 项通过独立复算的指标及 4 条引用，均停在人工审校；尚无人工质量评分，不宣布 A/B 胜出。原券商资料的未知口径仍保持阻断。
 
 当前部署仅允许公司逐份批准的脱敏样本，通用 Blueprint 默认仍关闭真实资料。免费服务会休眠，尚未接公司 SSO；用户选择暂不给现有账号管理员权限。密钥、令牌、真实财务资料和私有运行输出均不进入本仓库。
 
-本次新合成任务实际调用 DeepSeek 6 次（5 次规划、1 次解读），收到 5,238 token，5 项模型观察通过精确引用检查，仍为 `needs_review`，没有批准。新增托管费为 0，模型按量计费金额未知。Northflank 注册页仍为 Connecting，未确认注册成功、未授权仓库或迁移真实资料；当前服务继续运行于 Render/Neon。
+此次新合成任务实际调用 DeepSeek 5 次（4 次规划、1 次解读），供应商报告合计 7,198 token，5 项模型观察通过精确引用检查；ReAct 记录 4 个研究动作与对应观察，Harness 记录 11 个动作、11 次工具尝试且摘要校验通过，报告仍为 `needs_review`，没有批准。新增托管费为 0，模型按量计费金额未知。Northflank 注册页仍为 Connecting，未确认注册成功、未授权仓库或迁移真实资料；当前服务继续运行于 Render/Neon。
 
 从这里阅读：
 
@@ -18,7 +20,7 @@
 - [企业正式验收缺口](docs/ENTERPRISE_ACCEPTANCE.md)
 - [可靠性修复、容器与最新云端验收](docs/RELIABILITY_ACCEPTANCE.md)
 - [新仓库与线上部署的对应关系](docs/REPOSITORY_HANDOFF.md)
-- [ReAct 智能体循环与 Harness 执行、评测层](docs/REACT_HARNESS.md)：本地完整回归 519 passed / 8 skipped，最终离线评测 17/17 通过；新镜像、容量及部署仍待验收，不是 React UI。
+- [ReAct 智能体循环与 Harness 执行、评测层](docs/REACT_HARNESS.md)：519 passed / 8 skipped、Java 48 项、离线评测 17/17、最终镜像容量及此次云端核验通过；这是受限 ReAct 智能体循环，不是 React UI。
 
 ## 代码入口
 
@@ -120,8 +122,8 @@ mvn --batch-mode verify
 .venv/bin/python scripts/smoke.py --base-url http://127.0.0.1:8080 --token-file .runtime/client-token.txt
 ```
 
-最新发布前 Python 完整套件为 **458 passed、8 skipped**，Java 为 **40 tests passed**；独立数据库/驱动验证 **11 passed**、Linux 多进程验证 **1 passed**。后加的容量探针单元测试 **10 passed** 是独立专项，不能把它相加成“完整运行 468 项”。跳过不算通过，实际数据库专项与完整套件可能重叠，不同测试集合不能相加作为独立覆盖数或业务正确率。历史 427/2 skip、Java 36 仍保留在对应发布记录中。
+本次 ReAct/Harness 版本的完整 Python 套件为 **519 passed、8 skipped、13 项第三方 deprecation warnings，84.91 秒**，Ruff E/F/I 通过；Java Docker 构建及 **48 项测试通过**。离线 Harness 17/17 通过，旧 v4 跨进程检查点恢复通过，均没有真实模型调用。此前 ee1806c 的 458/8 skip、Java 40，以及更早的 427/2 skip、Java 36 保留为各版本历史；独立数据库/驱动 11 项、Linux 多进程 1 项及其他专项不能与完整套件相加成业务正确率。
 
-新完整镜像在 512 MiB / 0.1 CPU 下单轮 10/10 任务到达待审、0 工具失败，并发峰值 2；期间 96 次明确 `gateway_busy` 拒绝经有限重试完成，不是零 HTTP 错误。独立进程监督 smoke 也通过，两项本地测试均为合成规则模式、零模型调用。旧镜像两轮各 10 个任务的通过及更早失败独立保留，不拼成新镜像连续三轮。实际 v4 云库快照曾在独立空库恢复并通过 21 表完整性检查。各层证据见 [VERIFICATION.md](docs/VERIFICATION.md)、[CAPACITY.md](docs/CAPACITY.md)、[BACKUP_RECOVERY.md](docs/BACKUP_RECOVERY.md)。
+最终 ReAct/Harness 镜像在 512 MiB / 0.1 CPU 下单轮 10/10 任务到达待审、0 工具失败，领取总数 10、并发峰值 2；71 次明确 `gateway_busy` 拒绝经有限重试完成，峰值 278.105 MiB，无 OOM，规则模式零模型调用。这不是零 HTTP 错误或持续 SLA。首个候选的两次 `python_service_unavailable` 失败及两次云端预检 ReadTimeout 均保留，根因未追溯证实。旧镜像容量和进程监督通过单独保留，不充作新镜像重复验收。实际 v4 云库快照曾在独立空库恢复并通过 21 表完整性检查。各层证据见 [VERIFICATION.md](docs/VERIFICATION.md)、[CAPACITY.md](docs/CAPACITY.md)、[BACKUP_RECOVERY.md](docs/BACKUP_RECOVERY.md)。
 
 正式使用仍需研究员质量审查、真实问题集 A/B 评价、持续可用性目标、管理员与员工凭证责任、定时异地灾备及故障响应安排。免费托管的休眠和容量限制继续保留。

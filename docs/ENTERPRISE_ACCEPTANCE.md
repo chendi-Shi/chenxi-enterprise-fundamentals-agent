@@ -2,19 +2,19 @@
 
 ## 当前放行结论：仅受控试点，正式生产验收未完成
 
-已发布真实服务并通过工程验收，不等于已达到公司日常正式投研使用标准。当前仅放行本人独立令牌、公司逐份批准的脱敏资料、研究员复核的受控试点。
+已发布真实服务并通过下列自动技术检查，不等于已达到公司日常正式投研使用标准；浏览器检查与后续修补也须单独记录。当前仅放行本人独立令牌、公司逐份批准的脱敏资料、研究员复核的受控试点。
 
 | 正式生产验收项 | 当前证据与缺口 | 放行状态 |
 |---|---|---|
 | 真实核心投研用例 | 原券商样本未知口径保持阻断；新增获批官方年报案例已完成 27 项来源检查、14 项独立数值复算，两份真实 DeepSeek 报告已通过来源与数值技术验收，停在待审校；尚无研究员采纳记录 | 未完成 |
 | A/B 业务效果 | 配对/分桶/权限/计数已验证；新官方真实样本两组均有可审校报告；无真人质量评分，不能宣布策略胜出 | 未完成 |
-| 可用性与容量 | 用户确认 10 人、最多 2 个研究执行；新可靠性镜像在 512 MiB / 0.1 CPU 下单轮 10/10 待审、0 工具失败、峰值并发 2，96 次明确 gateway_busy 经有限重试完成；进程监督也通过。旧镜像两轮共 20 项及失败历史独立保留，见 [CAPACITY.md](CAPACITY.md)。新发布 31/27 两组公网技术检查通过，但 Free 仍休眠、无持续 SLA | 未完成 |
+| 可用性与容量 | 用户确认 10 人、最多 2 个研究执行；最终 ReAct/Harness 镜像在 512 MiB / 0.1 CPU 下单轮 10/10 待审、0 工具失败、峰值 2，71 次明确 gateway_busy 经有界重试完成、无 OOM。此次 31/38 两组公网技术检查通过；首个候选两次其他 503、两次云端预检超时与旧镜像失败保留，Free 仍休眠、无持续 SLA，见 [CAPACITY.md](CAPACITY.md) | 未完成 |
 | 灾备与故障处置 | 最新包含真实配对报告的 v4 云库快照已加密备份并恢复到另一全新空库，21 表摘要、所有者、审计链和检查点核验通过；此前更新前云库的 16 表恢复是独立历史记录，不与本次相加。尚未配置定时异地备份、值班通知或公司 RPO/RTO | 部分完成 |
 | 员工凭证生命周期 | v4 已实现持久化在线撤权及权限收窄，独立凭证与并发隔离测试通过；用户选择不授予现有账号管理员权限，真实员工发放、轮换、离职演练仍未完成 | 部分完成 |
 
 SSO 不是当前必需前提：用户已经接受每人独立令牌。免费预算不授权升级付费资源；若未来需要全天稳定运行，应由公司提供满足容量目标的现有资源，或另行明确批准托管预算。上述缺口未关闭前，不将工程测试数量表述为企业生产就绪或业务正确率。
 
-更新日期：2026-10-29。此矩阵描述代码中的执行边界和可复现测试，**不等于企业生产认证、事实正确率或收益承诺**。当前线上 `fundamentals-python/4` 的运行提交为 `ee1806c0475a2de4db720ed0ab2668516337d3b4`，于 2026-10-29 09:48:54 Asia/Shanghai 发布；31 项只读检查通过，现有账号的三个管理员 GET 仍 403，Kioxia 真实报告原样待审。另一个新合成任务的真实 DeepSeek 27 项检查通过：6 请求、5,238 token、5 项观察精确引用匹配，财务及必要工具成功；未批准、金额未知。当前记录见 [VERIFICATION.md](VERIFICATION.md) 最后发布段落，不能将合成技术验证计入真人业务 A/B。
+更新日期：2026-10-29。此矩阵描述代码中的执行边界和可复现测试，**不等于企业生产认证、事实正确率或收益承诺**。ReAct/Harness 运行基线 `145d5c7a6b0875355a828c5b92db11a41dae19aa` 于 11:03:03 Asia/Shanghai 发布，工作流仍为 `fundamentals-python/4`。此次 31 项只读检查通过，旧 Kioxia 报告字节保持、继续待审，现有 owner 无管理员权限。新合成任务 38 项真实 DeepSeek 检查通过：5 请求、7,198 token、5 项观察精确引用匹配，财务及必要工具成功；未批准、金额未知。此前 ee1806c 的 31/27 项记录保留为历史，不能将任何一组合成技术检查计入真人业务 A/B。当前界面小修运行提交为 bc252618（交付源码 d5c9144），11:20:45 Live、36 项只读及 Edge/应用内浏览器全新登录/列表/报告显示复验通过，0 新模型调用。首次列表异常、刷新恢复及根因未知的记录保留；不把本次成功当作持续可靠性保障。详细版本见 [VERIFICATION.md](VERIFICATION.md)。
 
 本次已发布 Java 6 代理槽、检索 4,000 块硬门禁及 360 秒整次执行/数据库超时/fencing 修复，见 [RELIABILITY_ACCEPTANCE.md](RELIABILITY_ACCEPTANCE.md)。新增托管费为 0，模型按量付费金额未知；Northflank 注册页 Connecting，未确认注册成功、未授权仓库或迁移真实资料。owner 权限和样本授权范围不变，后续文档/测试专用提交不自动改变运行版本。
 
@@ -22,6 +22,8 @@ SSO 不是当前必需前提：用户已经接受每人独立令牌。免费预�
 
 | 用户关注的问题 | 已实现的执行控制 | 代码与可复现证据 | 仍有边界 |
 |---|---|---|---|
+| ReAct 决策—行动—观察循环 | 新任务以固定 action/observation/reason/stop 选择主题；每轮最多 6 研究调用、2 规划纠错，补查为每主题一次且保留未查必需主题预算；旧 v4 checkpoint 走 legacy | `react.py`、`graph.py`、`planner.py`；`test_react.py`、`test_react_graph.py`；实际云任务四动作/四观察后受控停止 | 是受限 ReAct，不输出隐藏思维链，不保证发现所有问题；COVERAGE_ATTEMPTED 与引用存在不代表业务证据充分 |
+| Harness 执行和评测 | 绑定服务端身份/任务快照，跨修订累计 action/attempt/活动时间，检查点回执重放仍核查实时权限；17 固定合成安全案例 | `harness.py`、`harness_eval.py`、`test_harness.py`；云报告 11 actions/11 attempts，摘要本地复验通过；旧 worker 跨进程恢复测试 | 回执哈希不是签名或防数据库管理员改写；未提交前崩溃可能重复只读调用，不保证任意外部写 exactly-once、账单完整或真实业务正确率 |
 | 模型提出不存在的工具 | 服务端注册表唯一决定工具集合；未知工具返回结构化错误；规划器只选固定主题，图边界再次验证。拒绝后重规划有上限 | `tools.py`、`graph.py`；`test_tools.py::test_unknown_tool_is_structured_and_only_offers_authorized_registry_names`；`test_graph.py::test_unknown_tool_proposal_has_structured_error_and_bounded_replans` | 自定义工具处理器是受信任服务端代码，仍需审查其实现；不允许模型临时注册工具 |
 | 工具存在但越权 | 权限和身份来自服务端；执行前验证 tenant/permission；模型参数中的身份、权限字段（含嵌套字段）被拒绝；图阶段另有限定动作集合 | `test_tools.py` 的权限、tenant、嵌套身份测试；`test_graph.py::test_known_but_unauthorized_tool_never_executes_or_replans_identity`、`test_allowed_registered_financial_tool_cannot_be_invoked_from_plan_stage` | 注册表不能自动证明一个新处理器的数据库查询隔离正确；新工具仍必须绑定已授权资源 |
 | JSON 正确但业务错误 | 本地 schema 后继续检查固定模板、未查主题、禁止提前停止、必查覆盖；财务另验证币种、期间、范围、PIT、重复冲突和资产负债勾稽；引用独立验证原文快照 | `test_planner.py`、`test_finance.py`；`test_graph.py::test_schema_valid_premature_stop_and_template_drift_are_rejected`、`test_schema_valid_unrelated_topic_is_rejected_before_retrieval` | 只能检查已编码业务不变量，不能保证所有语义真值。引用逐字一致不证明来源真实，也不证明模型的原因解释、预测或管理层表述成立 |
@@ -61,7 +63,7 @@ SSO 不是当前必需前提：用户已经接受每人独立令牌。免费预�
 .\.venv\Scripts\python.exe -m pytest tests/test_tools.py tests/test_planner.py tests/test_assessor.py tests/test_context.py tests/test_retrieval.py tests/test_graph.py tests/test_model_protocol.py tests/test_model_usage.py tests/test_enterprise_adversarial.py tests/test_worker.py -q
 ```
 
-历史记录：上述边界回归当次为 **210 passed**；另一组组合当次为 **110 passed**，均不触发真实模型 API，不相加或当作完整套件。历史审计等待版本为 **427 passed / 2 skips**、部署后 **24 项只读检查**。最新发布前完整 Python 为 **458 passed / 8 skips**、Java **40 passed**，数据库/驱动 **11 passed** 与 Linux 多进程 **1 passed** 独立记录；后加探针 **10 passed** 不冒充完整 468 项。最新公网 **31 项只读 + 27 项新合成任务真实模型检查**属于另两层证据。用户隔离/去重和 PostgreSQL 跨进程结论须结合具体测试，不能把 SQLite 单元测试称为生产并发证明。
+历史记录：上述边界回归当次为 **210 passed**；另一组组合当次为 **110 passed**，均不触发真实模型 API，不相加或当作完整套件。历史审计等待版本为 **427 passed / 2 skips**、部署后 **24 项只读检查**；ee1806c 为 **458 passed / 8 skips**、Java **40 passed**、公网 **31/27**。最新 ReAct/Harness 为 **519 passed / 8 skips、13 项第三方警告，84.91 秒**，Ruff E/F/I 通过、Java **48 passed**、离线 Harness **17/17**；此版本公网 **31 项只读 + 一个新合成任务的 38 项真实模型检查**属于另两层证据。数据库/驱动 **11 passed**、Linux 多进程 **1 passed**、此前独立探针 **10 passed** 与完整套件可能重叠，不相加为独立覆盖数。用户隔离/去重和 PostgreSQL 跨进程结论须结合具体测试，不能把 SQLite 单元测试称为生产并发证明。
 
 上述早期回归曾对应工作流 `fundamentals-python/3`，当前线上工作流已为 `fundamentals-python/4`。历史报告保留阅读，但不同模型/工作流策略的检查点不能当作当前版本报告继续批准或修订；应重新提交研究。worker 拒绝旧版本及缺失策略标识，`test_worker.py::test_legacy_policy_cannot_resume_but_previous_report_remains_readable` 验证这两个情况。最终部署后只读核验确认 /4 正确，原有两份真实报告 JSON 保持不变，仍待审校、零人工评分、零批准；没有为重启核验额外调用模型。
 
