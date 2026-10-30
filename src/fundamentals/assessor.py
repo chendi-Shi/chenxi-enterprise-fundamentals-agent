@@ -20,7 +20,7 @@ from .governance import reserve_model_attempt
 from .model_protocol import structured_chat_payload
 from .model_usage import ModelAttempt
 
-ASSESSMENT_POLICY_VERSION = "source-faithfulness/2"
+ASSESSMENT_POLICY_VERSION = "source-faithfulness/3"
 
 
 class EvidenceObservation(TypedDict):
@@ -81,7 +81,10 @@ _ANALYSIS_LIMIT = re.compile(
     r"分析(?:粒度|颗粒度|局限)|(?:限制|受限).{0,20}(?:分析|拆分|辨识|比较)|"
     r"(?:难以|无法|不能).{0,20}(?:单独辨识|单独分析|拆分|细分|区分|比较)|"
     r"(?:分析|拆分|细分).{0,16}(?:受限|局限|限制)|"
-    r"(?:limit|restrict).{0,20}(?:analysis|granularity|disaggregat)",
+    r"(?:limit|restrict).{0,20}(?:analysis|granularity|disaggregat)|"
+    r"(?:难以|无法|不能).{0,24}(?:分析|核验|核实|验证|判断|确定|归因)|"
+    r"(?:cannot|can't|unable to|not possible to).{0,35}(?:analys|analyz|verify|assess|compar|disaggregat)|"
+    r"(?:analysis|verification|comparison).{0,20}(?:limited|restricted|impossible)",
     re.I,
 )
 _CASH_QUALITY = re.compile(
@@ -111,6 +114,173 @@ _INTERNAL_NEGATION = re.compile(
     r"未必|不一定|并非|并不|不是|不足以|不能|尚无|无法|未能|没有证据|not necessarily", re.I
 )
 
+# These are narrow refusal patterns, not a claim that every natural-language
+# inference can be recognized. Scope must belong to the same asserted clause;
+# a disclaimer elsewhere in the explanation does not constrain a new claim.
+_CLAUSE_BOUNDARY = re.compile(
+    r"[，,。.;；:：！？!?\n]|但是|但|然而|不过|并且|而且|同时|"
+    r"\b(?:but|however|whereas|although)\b|\band\s+(?=the company|the report|it |there )",
+    re.I,
+)
+_PROVIDED_SCOPE = re.compile(
+    r"(?:本次|当前|所给|所提供|已提供|上传|授权|引用的).{0,10}"
+    r"(?:选段|片段|摘录|材料|证据|节选)|"
+    r"(?:provided|supplied|uploaded|selected|quoted|cited).{0,35}"
+    r"(?:excerpts?|snippets?|extracts?|materials?|evidence)",
+    re.I,
+)
+_SCOPE_DENIAL = re.compile(r"不(?:仅|限于)|并非|不是|not\s+(?:only|limited to)|beyond", re.I)
+_ABSENCE = re.compile(
+    r"(?:未|没有|并无|缺乏|缺少|未见|尚无).{0,10}"
+    r"(?:披露|量化|拆分|提供|给出|列出|列示|包含|分列|分解|说明|呈现|数据|信息|证据)|"
+    r"(?:不披露|不提供)|"
+    r"\b(?:not|never)\s+(?:separately\s+)?(?:disclos\w*|quantif\w*|provid\w*|report\w*|"
+    r"includ\w*|suppl\w*|specif\w*|break\w*\s+down)|"
+    r"\bno\s+(?:separate\s+)?(?:breakdown|data|information|disclosure|evidence)|"
+    r"\b(?:lack|absence)\s+of\s+(?:.{0,18})(?:data|information|disclosure|evidence|breakdown)",
+    re.I,
+)
+_ASSERTION_DENIAL = re.compile(
+    r"(?:不代表|不等于|并不说明|并非|不是).{0,20}$|"
+    r"(?:不能|不可|不应|不足以|无法).{0,8}(?:断言|认定|断定|证明|推断|判断|得出|说明|声称).{0,16}$|"
+    r"(?:cannot|can't|should not|must not).{0,20}(?:conclude|infer|claim|establish|assert).{0,25}$|"
+    r"(?:does not|doesn't).{0,8}(?:imply|mean|establish).{0,40}$|"
+    r"(?:not true that|not the case that).{0,25}$",
+    re.I,
+)
+_SINGLE_SEGMENT = re.compile(
+    r"单一.{0,8}分部|(?:只有|仅有|仅列|仅报告|仅披露).{0,8}(?:一个|单个).{0,4}分部|"
+    r"\b(?:single|one|sole).{0,20}segment",
+    re.I,
+)
+_BREAKDOWN = re.compile(
+    r"应用|产品|细分|分部|颗粒度|粒度|application|product|end.market|end.use|granular|segment", re.I
+)
+_FULL_SOURCE = re.compile(
+    r"(?:完整|整份|原始|原|全本).{0,5}(?:年报|报告|财报|原文|资料)|全文|全部.{0,4}披露|"
+    r"\b(?:full|entire|complete|original).{0,20}(?:report|disclosure|filing|document)",
+    re.I,
+)
+_FULL_READING = re.compile(
+    r"(?:已|经过|经).{0,3}(?:通读|核对|阅读|核验|检索).{0,12}(?:完整|全文|全部)|"
+    r"全文(?:核验|检索|阅读|核对)|"
+    r"(?:reviewed|checked|searched|read).{0,15}(?:full|entire|complete).{0,12}(?:report|filing|document)",
+    re.I,
+)
+_COMPANY_ABSENCE = re.compile(
+    r"(?:公司|企业|管理层|年报|财报|报告|原文).{0,8}(?:未|没有|不披露|不提供)|"
+    r"\b(?:company|management|report|filing).{0,18}(?:not|never|no\s+)",
+    re.I,
+)
+_COMPANY_ANALYSIS_LIMIT = re.compile(
+    r"(?:公司|企业|管理层).{0,8}(?:无法|不能|难以)|"
+    r"\b(?:company|management).{0,18}(?:cannot|can't|unable)",
+    re.I,
+)
+_ATTRIBUTION = re.compile(
+    r"(?:管理层|公司|来源).{0,8}(?:表示|明确|称|说明|指出|披露)|"
+    r"(?:选段|片段|摘录).{0,8}(?:引述|转述|声称|称)|"
+    r"according to|(?:management|company|source|excerpt|snippet).{0,15}(?:states?|says?|claims?|discloses?)",
+    re.I,
+)
+_DISCLOSURE_TOPICS = [
+    re.compile(r"收入|营收|销售额|revenue|sales", re.I),
+    re.compile(r"利润|盈利|毛利|经营结果|profit|margin|operating.results", re.I),
+    re.compile(r"现金|回款|cash|collection", re.I),
+    re.compile(r"贡献|归因|影响|contribution|attribution|impact", re.I),
+]
+
+
+def _clauses(text: str) -> list[str]:
+    return [
+        clause.strip()
+        for clause in _CLAUSE_BOUNDARY.split(unicodedata.normalize("NFKC", text))
+        if clause.strip()
+    ]
+
+
+def _asserted(clause: str, pattern: re.Pattern[str]) -> bool:
+    return any(not _ASSERTION_DENIAL.search(clause[: match.start()]) for match in pattern.finditer(clause))
+
+
+def _has_provided_scope(clause: str) -> bool:
+    for match in _PROVIDED_SCOPE.finditer(clause):
+        if _ABSENCE.search(match.group()):
+            continue
+        if not _SCOPE_DENIAL.search(clause[max(0, match.start() - 14) : match.start()]):
+            if not re.match(r"(?:之外|以外|之外的)", clause[match.end() :]):
+                return True
+    return False
+
+
+def _quoted_restriction(quote: str, clause: str, pattern: re.Pattern[str]) -> list[str]:
+    topics = {index for index, topic in enumerate(_DISCLOSURE_TOPICS) if topic.search(clause)}
+    supported = []
+    for source_clause in _clauses(quote):
+        if not _asserted(source_clause, pattern):
+            continue
+        # Conditional or denied source language cannot license an asserted fact.
+        if re.match(r"(?:若|如果|假如|倘若|if\b|unless\b)", source_clause, re.I):
+            continue
+        source_topics = {
+            index for index, topic in enumerate(_DISCLOSURE_TOPICS) if topic.search(source_clause)
+        }
+        if topics.issubset(source_topics):
+            supported.append(source_clause)
+    return supported
+
+
+def _validate_disclosure_scope(item: _ModelObservation, explanation: str) -> None:
+    for clause in _clauses(explanation):
+        if _asserted(clause, _FULL_READING):
+            raise ValueError("explanation_cannot_claim_complete_source_reading")
+        absence = _asserted(clause, _ABSENCE)
+        if _ABSENCE.search(clause) and _PROVIDED_SCOPE.search(clause) and not _has_provided_scope(clause):
+            raise ValueError("explanation_missing_disclosure_requires_same_clause_excerpt_scope")
+        limited = _asserted(clause, _ANALYSIS_LIMIT)
+        attributed = item.kind == "management_claim" and bool(_ATTRIBUTION.search(clause))
+        absence_support = _quoted_restriction(item.quote, clause, _ABSENCE) if attributed else []
+        limit_support = _quoted_restriction(item.quote, clause, _ANALYSIS_LIMIT) if attributed else []
+        quoted_absence, quoted_limit = bool(absence_support), bool(limit_support)
+        if absence and not _has_provided_scope(clause):
+            raise ValueError("explanation_missing_disclosure_requires_same_clause_excerpt_scope")
+        if absence and item.kind == "management_claim" and not quoted_absence:
+            raise ValueError("explanation_management_claim_cannot_add_analyst_disclosure_limit")
+        if limited and (_SINGLE_SEGMENT.search(item.quote) or _BREAKDOWN.search(clause)):
+            if item.kind == "management_claim" and not quoted_limit:
+                raise ValueError("explanation_management_claim_cannot_add_analyst_analysis_limit")
+            if not quoted_limit and not _has_provided_scope(clause):
+                raise ValueError("explanation_analysis_limit_requires_same_clause_excerpt_scope")
+        if absence or limited:
+            # Preserve the scope's position: deleting it would turn
+            # 'management says this excerpt lacks...' into a company-wide claim.
+            remaining = _PROVIDED_SCOPE.sub("__SCOPED_SUPPLIED_EXCERPT_REFERENCE__", clause)
+            broad_claim = bool(
+                _FULL_SOURCE.search(remaining)
+                or _COMPANY_ABSENCE.search(remaining)
+                or _COMPANY_ANALYSIS_LIMIT.search(remaining)
+            )
+
+            def broadly_supported(support: list[str]) -> bool:
+                # Topic, assertion type and scope must all come from the SAME
+                # quoted clause; never splice an unrelated broad source clause.
+                return any(
+                    not _has_provided_scope(source_clause)
+                    and bool(
+                        _FULL_SOURCE.search(source_clause)
+                        if _FULL_SOURCE.search(remaining)
+                        else _COMPANY_ABSENCE.search(source_clause)
+                        or _COMPANY_ANALYSIS_LIMIT.search(source_clause)
+                    )
+                    for source_clause in support
+                )
+
+            if broad_claim and not (
+                (not absence or broadly_supported(absence_support))
+                and (not limited or broadly_supported(limit_support))
+            ):
+                raise ValueError("explanation_disclosure_limit_cannot_expand_to_complete_source")
+
 
 def _source_limitations(snippets: list[dict[str, str]]) -> list[str]:
     limitations = list(_LIMITATIONS)
@@ -126,9 +296,8 @@ def _affirmative_match(text: str, pattern: re.Pattern[str]) -> bool:
     # A trailing 'still needs verification' does not erase an affirmative claim.
     for clause in re.split(r"[，,。；;！？!?\n]", unicodedata.normalize("NFKC", text)):
         for match in pattern.finditer(clause):
-            if (
-                not _NONASSERTIVE_PREFIX.search(clause[: match.start()])
-                and not _INTERNAL_NEGATION.search(match.group())
+            if not _NONASSERTIVE_PREFIX.search(clause[: match.start()]) and not _INTERNAL_NEGATION.search(
+                match.group()
             ):
                 return True
     return False
@@ -154,6 +323,7 @@ def _validate_interpretation(item: _ModelObservation, explanation: str) -> None:
         and not _ANALYSIS_LIMIT.search(item.quote)
     ):
         raise ValueError("explanation_management_claim_cannot_add_analyst_analysis_limit")
+    _validate_disclosure_scope(item, explanation)
     if _affirmative_match(explanation, _CASH_QUALITY):
         if not _affirmative_match(item.quote, _CASH_QUALITY):
             raise ValueError("explanation_cash_quality_judgment_requires_explicit_quoted_support")
@@ -409,7 +579,18 @@ class GatewayAssessor:
                     "establish a direct company quotation or full-source reading. Preserve that distinction. "
                     "Use management_claim only for a disclosed or attributed statement; analytical "
                     "limitations inferred from single-segment disclosure belong to hypothesis, "
-                    "not an invented management statement. Cash flow growth or profit offsets do not "
+                    "not an invented management statement. A single reportable segment does not show "
+                    "that application/product revenue, profit or cash-flow disclosures are absent elsewhere. "
+                    "Any inferred analysis limit and any missing-disclosure statement (not disclosed, "
+                    "not quantified, not broken down, not supplied) must explicitly refer to this supplied "
+                    "excerpt in the SAME CLAUSE, for example '本次提供的选段未量化各因素贡献'. A generic "
+                    "disclaimer or another sentence's scope is insufficient. Do not claim the complete "
+                    "annual report lacks information or that you searched/read it in full. Missing detail "
+                    "in this excerpt is not absence from the full source. Even a scoped compiler inference "
+                    "must be a hypothesis, not management_claim, unless the exact cited quotation explicitly "
+                    "states that restriction; preserve the source's own scope and attribution. A plain "
+                    "statement that the company has a single segment may be retained without inventing "
+                    "an analysis restriction. Cash flow growth or profit offsets do not "
                     "establish cash collection quality or sustainability: do not add a positive quality "
                     "judgment unless the exact cited quotation explicitly makes that attributed judgment. "
                     "A policy to use cash flows and finance as needed does not establish primary versus "
