@@ -111,7 +111,12 @@ def test_normal_financial_identifiers_and_source_instructions_remain_data():
     def handler(request):
         sent.append(json.loads(request.content))
         return httpx.Response(
-            200, json={"choices": [{"finish_reason": "stop", "message": {"content": '{"observations":[]}'}}]}
+            200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps({
+                "observations": [], "question_answer": {"sections": [{
+                    "topic": "general", "observation_indices": [], "cannot_determine": ["open_question"],
+                    "needed_evidence": ["question_specific_evidence"]
+                }]}
+            })}}]}
         )
 
     assessor = GatewayAssessor(

@@ -15,9 +15,10 @@ import logging
 import math
 import re
 import time
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Any, Awaitable, Callable, Iterable, Literal, Mapping, Sequence
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
@@ -167,6 +168,8 @@ class ToolSpec:
     timeout_seconds: float = 10
     max_attempts: int = 2
     critical: bool = False
+    failure_output_schema: type[BaseModel] | None = None
+    failure_output_codes: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _NAME.fullmatch(self.name):
@@ -177,6 +180,17 @@ class ToolSpec:
             raise TypeError("Tool parameters require a Pydantic model")
         if not inspect.iscoroutinefunction(self.handler):
             raise TypeError("Tool handlers must be async and nonblocking")
+        if self.failure_output_schema is not None and (
+            not isinstance(self.failure_output_schema, type)
+            or not issubclass(self.failure_output_schema, BaseModel)
+        ):
+            raise TypeError("Failure output requires a registered Pydantic schema")
+        if not isinstance(self.failure_output_codes, frozenset) or any(
+            not isinstance(code, str) or not _CODE.fullmatch(code) for code in self.failure_output_codes
+        ):
+            raise ValueError("Failure output requires fixed safe codes")
+        if bool(self.failure_output_codes) != (self.failure_output_schema is not None):
+            raise ValueError("Failure schema and allowed codes must be registered together")
         if type(self.read_only) is not bool or type(self.critical) is not bool:
             raise ValueError("Tool policy flags must be booleans")
         if type(self.max_attempts) is not int or not 1 <= self.max_attempts <= 3:
@@ -196,7 +210,9 @@ class TransientToolError(_ToolError):
 
 
 class PermanentToolError(_ToolError):
-    pass
+    def __init__(self, code: str = "TOOL_EXECUTION_FAILED", *, data: Any = None) -> None:
+        super().__init__(code)
+        self.data = data
 
 
 class ToolPermissionError(_ToolError):
@@ -452,8 +468,25 @@ class ToolRegistry:
                         **base,
                     )
                 except PermanentToolError as exc:
+                    failure_data = None
+                    if spec.failure_output_schema is not None and exc.code in spec.failure_output_codes:
+                        try:
+                            # Failure payloads are opt-in, schema checked and bounded just
+                            # like successful output. Never publish raw exception text.
+                            encoded = _canonical(exc.data).encode("utf-8")
+                            if len(encoded) <= self.max_result_bytes:
+                                validated = spec.failure_output_schema.model_validate_json(encoded)
+                                encoded = _canonical(validated.model_dump(mode="json")).encode("utf-8")
+                                if len(encoded) <= self.max_result_bytes:
+                                    failure_data = json.loads(encoded)
+                        except (TypeError, ValueError, RecursionError):
+                            pass
                     result = ToolResult(
-                        status="permanent_failure", error_code=exc.code, attempts=attempt, **base
+                        status="permanent_failure",
+                        error_code=exc.code,
+                        data=failure_data,
+                        attempts=attempt,
+                        **base,
                     )
                 except TimeoutError:
                     result = ToolResult(

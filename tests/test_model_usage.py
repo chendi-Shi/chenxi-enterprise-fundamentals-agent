@@ -112,7 +112,10 @@ def test_bad_usage_never_blocks_valid_assessment():
         "deepseek-flash",
         transport=httpx.MockTransport(
             lambda _: httpx.Response(
-                200, json=envelope({"observations": []}, {**COUNTERS, "total_tokens": False})
+                200, json=envelope({"observations": [], "question_answer": {"sections": [
+                    {"topic": "general", "observation_indices": [], "cannot_determine": ["open_question"],
+                     "needed_evidence": ["question_specific_evidence"]}
+                ]}}, {**COUNTERS, "total_tokens": False})
             )
         ),
     )
@@ -225,7 +228,10 @@ async def test_checkpoint_resume_and_revision_preserve_usage_without_recounting(
     def handler(request):
         payload = json.loads(request.content)
         if "research_choice" not in json.dumps(payload):
-            return httpx.Response(200, json=envelope({"observations": []}, COUNTERS))
+            return httpx.Response(200, json=envelope({"observations": [], "question_answer": {"sections": [
+                {"topic": "general", "observation_indices": [], "cannot_determine": ["open_question"],
+                 "needed_evidence": ["question_specific_evidence"]}
+            ]}}, COUNTERS))
         data = json.loads(payload["messages"][1]["content"])
         topic = next(topic for topic in data["allowed_topics"] if topic != "STOP")
         return httpx.Response(

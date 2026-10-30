@@ -31,6 +31,7 @@ from sqlalchemy import (
     Table,
     UniqueConstraint,
     and_,
+    case,
     create_engine,
     delete,
     event,
@@ -2031,6 +2032,10 @@ class Database:
 
         Even aggregate reads never select questions, documents, feedback or full reports.
         """
+        observations = runs.c.result["report"]["assessment"]["observations"]
+        observation_type = (
+            func.json_typeof(observations) if self.is_postgres else func.json_type(observations)
+        )
         query = (
             select(
                 experiment_samples,
@@ -2040,6 +2045,14 @@ class Database:
                 runs.c.result["report"]["revision"].as_integer().label("revision"),
                 runs.c.result["report"]["status"].as_string().label("report_status"),
                 runs.c.result["report"]["model_usage"].label("model_usage"),
+                runs.c.result["report"]["assessment"]["status"].as_string().label("assessment_status"),
+                runs.c.result["report"]["question_answer"]["status"].as_string().label("answer_status"),
+                runs.c.result["report"]["question_answer"]["structure_coverage"]
+                .as_string()
+                .label("answer_coverage"),
+                case((observation_type == "array", func.json_array_length(observations)), else_=0).label(
+                    "assessment_observation_count"
+                ),
                 runs.c.request["execution_policy"]["workflow_version"].as_string().label("workflow_version"),
                 experiment_ratings.c.business_correctness,
                 experiment_ratings.c.citation_faithfulness,

@@ -113,10 +113,10 @@ def test_paraphrase_marker_survives_model_short_quote_and_independent_validation
     result = gateway(lambda _: response([item])).assess([evidence(quote=quote)], "核对来源含义")
     assert result["status"] == "available"
     assert any("编制者概述" in value and "公司原话" in value for value in result["limitations"])
-    independent = validate_assessment(result, [evidence(quote=quote)])
+    independent = validate_assessment(result, [evidence(quote=quote)], question="核对来源含义")
     assert any("编制者概述" in value for value in independent["limitations"])
     assert not any("已检索原文" in value for value in independent["limitations"])
-    assert ASSESSMENT_POLICY_VERSION == "source-faithfulness/3"
+    assert ASSESSMENT_POLICY_VERSION == "source-faithfulness/4"
 
 
 def test_retry_feedback_uses_only_fixed_policy_code_and_accepts_narrowed_claim():

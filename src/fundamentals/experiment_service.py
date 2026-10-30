@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .assessment_state import assessment_summary, report_assessment_summary
 from .assessor import ASSESSMENT_POLICY_VERSION
 from .config import Settings
 from .storage import (
@@ -205,6 +206,9 @@ class ExperimentService:
             "created_at": row["created_at"],
             "blocked": row["report_status"] == "blocked",
             "workflow_version": row["workflow_version"] or "legacy-v2",
+            "assessment_summary": assessment_summary(
+                row.get("assessment_status"), row.get("assessment_observation_count")
+            ),
         }
 
     @staticmethod
@@ -235,6 +239,24 @@ class ExperimentService:
                 row["status"] == "blocked" or row["report_status"] == "blocked" for row in selected
             )
             metrics["approved"] = metrics["completed"]
+            assessments = [
+                assessment_summary(row.get("assessment_status"), row.get("assessment_observation_count"))
+                for row in selected
+            ]
+            for status in ("available", "failed", "unavailable", "unknown"):
+                metrics["assessment_" + status] = sum(item["status"] == status for item in assessments)
+            metrics["assessment_with_content"] = sum(item["content_available"] for item in assessments)
+            metrics["assessment_empty"] = sum(
+                item["status"] == "available" and not item["content_available"] for item in assessments
+            )
+            for status in ("available", "evidence_limited", "partial", "unavailable", "open"):
+                metrics["answer_" + status] = sum(row.get("answer_status") == status for row in selected)
+            metrics["answer_unknown"] = sum(
+                row.get("answer_status")
+                not in {"available", "evidence_limited", "partial", "unavailable", "open"}
+                for row in selected
+            )
+            metrics["answer_full_structure"] = sum(row.get("answer_coverage") == "full" for row in selected)
             metrics["rated"] = sum(row["business_correctness"] is not None for row in selected)
             for field in ("business_correctness", "citation_faithfulness", "usefulness"):
                 values = [row[field] for row in selected if row[field] is not None]
@@ -289,6 +311,8 @@ class ExperimentService:
                 "旧评分均值仅含已评分的完成报告，存在审批选择偏差。"
                 "独立评价均值包含当前版本、内容哈希匹配的稳定报告，可在审批前评价；"
                 "评价不等于批准，未评价与失败样本不能当作零分，仍可能存在自选择偏差。"
+                "待审或审校完成仅表示流程状态，不表示模型解读成功或业务可用。"
+                "模型返回成功与有解读内容分开计数；失败、未取得、空观察及历史未知不计为有解读内容。"
             ),
             "evaluation_version": EVALUATION_VERSION,
             "token_note": "Token仅汇总供应商已报告用量；缺失不作零，partial仅为已知下限，金额未估算。",
@@ -363,6 +387,7 @@ class ExperimentService:
             .get("execution_policy", {})
             .get("workflow_version", "legacy-v2"),
             "report": sanitized,
+            "assessment_summary": report_assessment_summary(report),
             "rating": data["rating"],
             "evaluation": self.public_evaluation(data["evaluation"]),
             "report_hash": evaluation_report_hash(eligible) if eligible is not None else None,

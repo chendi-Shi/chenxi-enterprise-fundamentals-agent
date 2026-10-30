@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from fundamentals.assessor import GatewayAssessor, RuleAssessor, validate_assessment
+from fundamentals.question_answer import question_answer_example
 
 
 def evidence(chunk_id="chunk-A", quote="管理层表示产品结构改善可能支持毛利率，但尚未量化各项贡献。"):
@@ -39,12 +40,32 @@ def response(observations, finish_reason="stop", refusal=None):
 
 
 def gateway(handler):
+    def current_contract_fixture(request):
+        reply = handler(request)
+        # These tests isolate existing quotation/boundary behavior. Model mocks
+        # supply a conservative, explicit gap mapping for the new generation
+        # contract; no production response is ever filled or repaired this way.
+        if reply.status_code == 200:
+            try:
+                envelope = reply.json()
+                message = envelope["choices"][0]["message"]
+                answer = json.loads(message["content"])
+                if isinstance(answer, dict) and "observations" in answer and "question_answer" not in answer:
+                    context = json.loads(json.loads(request.content)["messages"][1]["content"])
+                    question = context.get("pinned", context)["question"]
+                    answer["question_answer"] = question_answer_example(question)
+                    message["content"] = json.dumps(answer, ensure_ascii=False)
+                    return httpx.Response(200, json=envelope)
+            except (ValueError, KeyError, IndexError, TypeError):
+                pass
+        return reply
+
     return GatewayAssessor(
         "https://model.internal/v1",
         "test-secret-not-in-body",
         "configured-model",
         timeout=1,
-        transport=httpx.MockTransport(handler),
+        transport=httpx.MockTransport(current_contract_fixture),
     )
 
 

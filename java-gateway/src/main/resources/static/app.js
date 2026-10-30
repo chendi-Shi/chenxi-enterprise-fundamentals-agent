@@ -12,6 +12,19 @@
   const stopPolling = () => { if (polling !== null) clearTimeout(polling); polling = null; };
   const labelStatus = status => statusNames[status] || status || "未知状态";
   const statusPill = status => node("span", labelStatus(status), "pill " + (["failed","blocked"].includes(status) ? "danger" : pending(status) ? "pending" : ""));
+  function assessmentView(report) {
+    const assessment = report?.assessment, known = ["available","failed","unavailable"].includes(assessment?.status);
+    const status = known ? assessment.status : "unknown";
+    const count = Array.isArray(assessment?.observations) ? assessment.observations.length : 0;
+    const content = status === "available" && count > 0;
+    const label = status === "available" ? (content ? "有模型解读 · 未人审" : "模型返回空观察") : {failed:"模型解读失败",unavailable:"未取得模型解读",unknown:"解读状态未记录"}[status];
+    const message = status === "available" ? (content ? "模型仅对已核验引用作暂定解释，内容仍需人工核对。" : (report.question_answer?.sections?.length ? "模型没有给出已支持的解释，但已明确列出本题待核验事项与所需证据；这不等于已证实公司情况。" : "模型返回成功但观察为空，不能计作已有模型解读内容。")) : {failed:"定性模型解读失败。财务计算与来源选段可保留，但不能将待审状态或工具调用成功视为业务可用。",unavailable:"未取得模型定性解读；财务结果与上传选段仍可阅读，不能计作解读成功。",unknown:"历史报告未记录可识别的解读状态，不推定成功或失败。"}[status];
+    return {status, content, count, label, message};
+  }
+  function assessmentPill(summary) {
+    const report = {assessment:{status:summary?.status,observations:summary?.content_available ? [{}] : []}}, state = assessmentView(report);
+    return node("span", state.label, "pill " + (state.status === "failed" ? "danger" : ""));
+  }
   const idPath = id => encodeURIComponent(id);
   const submissionKey = () => typeof crypto.randomUUID === "function" ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,"0")).join("");
   const isLegacy = item => typeof session?.workflow_version === "string" && item.workflow_version !== session.workflow_version;
@@ -180,10 +193,33 @@
       details(target, "Harness 执行回执与预算", report.harness);
     }
   }
+  function renderQuestionAnswer(target, report) {
+    const answer = report.question_answer;
+    target.append(node("h3", "对本题的结构化回答"));
+    if (!answer || answer.version !== "question-answer/1") { target.append(node("p", "历史报告未记录逐题回答结构，不推定已完整回答问题。", "callout")); return; }
+    const names = {available:"已有回答结构",evidence_limited:"回答明确保留证据不足",partial:"回答结构不完整",unavailable:"未取得本题回答",open:"开放问题，尚不能完整覆盖"};
+    const coverage = {full:"题目目录项已覆盖",partial:"仍有题目目录项未覆盖",unavailable:"无可用回答结构",open:"不在当前完整目录范围"};
+    target.append(node("p", `${names[answer.status] || "回答状态未识别"} · ${coverage[answer.structure_coverage] || "覆盖未记录"}。结构覆盖不代表证据充分、结论真实或已通过业务验收。`, "callout"));
+    if (report.assessment?.status !== "available") return;
+    for (const section of answer.sections || []) {
+      const card = node("div", undefined, "observation"); card.append(node("h3", section.label || section.topic));
+      for (const item of section.supported_conclusions || []) card.append(node("p", item.explanation), node("blockquote", item.quote), node("small", "引用：" + item.citation_id, "muted"));
+      for (const [title, items] of [["尚不能判断",section.cannot_determine],["需要补充的证据",section.needed_evidence]]) {
+        if (items?.length) { card.append(node("strong", title)); const list = node("ul"); for (const item of items) list.append(node("li", item.label)); card.append(list); }
+      }
+      if (section.financial_support?.length) { card.append(node("strong", "代码核算的相关财务指标")); const list = node("ul"); for (const metric of section.financial_support) list.append(node("li", `${metric.label || metric.metric} · ${metric.period_end || "期间未提供"}：${metricText(metric)}`)); card.append(list, node("p", "本节最多显示六条相关近期指标；完整指标、公式及来源见下方财务详情。", "muted small")); }
+      target.append(card);
+    }
+    if (answer.unmapped_facets?.length) target.append(node("p", "尚未覆盖的具体事项：" + answer.unmapped_facets.join("、"), "callout"));
+    details(target, "逐题回答结构与校验限制", answer);
+  }
   function renderReportBody(target, report, evaluationView = false) {
+    const assessmentState = assessmentView(report);
+    target.append(node("p", assessmentState.message, assessmentState.status === "failed" ? "callout danger" : "callout"));
     target.append(node("p", `报告版本 ${report.revision ?? "未知"} · ${report.synthetic ? "合成测试数据" : "已授权研究资料"} · ${report.confidence?.label || ""}`, "muted small"), node("p", report.conclusion || "未提供结论"));
     if (report.status === "blocked") target.append(node("p", "业务校验已阻断：不能批准或据此形成投资结论。请先解决财务、引用或版本冲突。", "callout danger"));
     if (report.gaps?.length) { target.append(node("h3", "证据缺口")); const list = node("ul"); for (const gap of report.gaps) list.append(node("li", gap)); target.append(list); }
+    renderQuestionAnswer(target, report);
     target.append(node("h3", "财务计算"), node("p", "百分比与货币单位仅为阅读格式；精确原值、公式和来源保留在详情中。", "muted small"));
     const wrap = node("div", undefined, "table-scroll"), table = node("table"), head = node("thead"), heading = node("tr"), body = node("tbody");
     for (const title of ["指标 / 期间", "阅读值", "状态"]) heading.append(node("th", title)); head.append(heading); table.append(head);
@@ -191,8 +227,14 @@
     table.append(body); wrap.append(table); target.append(wrap); if (!report.finance?.metrics?.length) target.append(node("p", "没有可显示的已计算指标；请核对财务校验与资料完整性。", "muted"));
     details(target, "精确数值、计算公式、来源与估值", report.finance);
     target.append(node("h3", "模型定性解读")); const assessment = report.assessment || {};
-    target.append(node("p", {available:"仅对已核验引用作暂定解释，仍需人工核对。",failed:"定性模型解读失败，未生成可采用的模型结论。",unavailable:"本报告未取得模型定性解读；财务结果与上传选段仍可阅读。"}[assessment.status] || "模型解读状态未提供。", assessment.status === "failed" ? "callout danger" : "muted"));
-    for (const observation of assessment.observations || []) { const card = node("div", undefined, "observation"); card.append(node("p", observation.explanation || ""), node("blockquote", observation.quote || ""), node("small", "引用：" + (observation.citation_id || "未提供") + (observation.counter_citation_id ? " · 对照引用：" + observation.counter_citation_id : ""), "muted")); target.append(card); }
+    target.append(assessmentPill({status:assessmentState.status,content_available:assessmentState.content}));
+    for (const observation of assessmentState.content ? assessment.observations : []) { const card = node("div", undefined, "observation"); card.append(node("p", observation.explanation || ""), node("blockquote", observation.quote || ""), node("small", "引用：" + (observation.citation_id || "未提供") + (observation.counter_citation_id ? " · 对照引用：" + observation.counter_citation_id : ""), "muted")); target.append(card); }
+    if (assessment.diagnostics?.attempts?.length) {
+      const stages = {transport:"模型连接未完成",http:"模型服务返回错误",response:"模型响应未通过完整性检查",schema:"模型结果结构未通过校验",citation:"引用校验未通过",interpretation:"解释越出证据边界",question_answer:"本题回答结构未通过校验",complete:"完成"};
+      const list = node("ul");
+      for (const attempt of assessment.diagnostics.attempts) list.append(node("li", `尝试 ${attempt.attempt}：${attempt.outcome === "accepted_empty" ? "返回空观察" : stages[attempt.stage] || "未识别状态"}${attempt.http_status ? " · HTTP " + attempt.http_status : ""} · ${attempt.code}`));
+      target.append(list);
+    }
     if (assessment.limitations?.length) details(target, "定性解读限制", assessment.limitations);
     const usage = evaluationView ? null : report.model_usage;
     if (usage?.totals && ["available","partial"].includes(usage.status)) {
@@ -215,6 +257,7 @@
     if (run.status === "failed") { target.append(node("p", "本次执行未完成，不能把执行失败视为研究结论。", "callout danger")); if (!legacy) { const retry = node("button", "修复后恢复执行", "secondary"); retry.addEventListener("click", () => busy(retry, async () => { await api(`/runs/${idPath(run.id)}/retry`, "POST", {}); await loadRun(run.id); })); target.append(retry); } }
     const report = run.result?.report;
     if (!report) { target.append(node("p", legacy ? "历史任务没有可读取的报告，不能按当前工作流恢复执行。" : pending(run.status) ? "任务正在准备或执行；到达待审校或终态后自动停止轮询。" : "当前任务没有可读取的报告，请检查状态或手动刷新。", "muted")); return; }
+    target.append(assessmentPill({status:report.assessment?.status,content_available:assessmentView(report).content}));
     renderReportBody(target, report);
     if (run.status === "waiting_review") { if (legacy) renderLegacyCleanup(target, run, report); else renderReview(target, run, report); }
   }
@@ -259,11 +302,11 @@
     target.append(node("p", detail.stats?.note || "这里只展示描述性统计。小样本、缺少人工评分或分组不均衡时，不能据此认定策略优劣。", "callout"));
     const table = node("table"), heading = node("tr"); for (const label of ["指标", "A · 现有策略", "B · 证据优先"]) heading.append(node("th", label)); table.append(heading);
     for (const [index,variant] of [[1,"baseline"],[2,"evidence_first"]]) heading.children[index].append(node("div", {no_samples:"无样本",synthetic_only:"合成样本",real_only:"真实资料",mixed:"混合样本"}[groups[variant]?.data_basis] || "来源未提供", "muted small"));
-    const metrics = [["样本数","samples"],["参与者数","participants"],["排队中","queued"],["执行中","running"],["已完成审校","completed"],["执行失败","failed"],["业务阻断","blocked"],["待审校","waiting_review"],["已退回","rejected"],["独立评价数","evaluated"],["独立评价：业务正确性 / 5","mean_evaluation_business_correctness",2],["独立评价：引用忠实度 / 5","mean_evaluation_citation_faithfulness",2],["独立评价：研究有用性 / 5","mean_evaluation_usefulness",2],["历史批准后评分数","rated"],["业务正确性评价 / 5","mean_business_correctness",2],["引用忠实度评价 / 5","mean_citation_faithfulness",2],["研究有用性评价 / 5","mean_usefulness",2],["提交至审校完成 / 秒","mean_completion_seconds",2],["已报告 token 总量","known_model_tokens"],["含 usage 的样本","usage_reported_samples"],["用量不完整的样本","usage_incomplete_samples"]];
+    const metrics = [["样本数","samples"],["参与者数","participants"],["排队中","queued"],["执行中","running"],["已完成审校","completed"],["执行失败","failed"],["业务阻断","blocked"],["待审校（流程状态）","waiting_review"],["已退回","rejected"],["模型返回成功（含空观察）","assessment_available"],["有模型解读内容（未人审）","assessment_with_content"],["模型返回空观察","assessment_empty"],["模型解读失败","assessment_failed"],["未取得模型解读","assessment_unavailable"],["解读状态未记录","assessment_unknown"],["回答目录项已覆盖（不代表业务通过）","answer_full_structure"],["回答保留证据不足","answer_evidence_limited"],["回答结构不完整","answer_partial"],["尚无本题回答","answer_unavailable"],["开放题待补充","answer_open"],["回答结构未记录","answer_unknown"],["独立评价数","evaluated"],["独立评价：业务正确性 / 5","mean_evaluation_business_correctness",2],["独立评价：引用忠实度 / 5","mean_evaluation_citation_faithfulness",2],["独立评价：研究有用性 / 5","mean_evaluation_usefulness",2],["历史批准后评分数","rated"],["业务正确性评价 / 5","mean_business_correctness",2],["引用忠实度评价 / 5","mean_citation_faithfulness",2],["研究有用性评价 / 5","mean_usefulness",2],["提交至审校完成 / 秒","mean_completion_seconds",2],["已报告 token 总量","known_model_tokens"],["含 usage 的样本","usage_reported_samples"],["用量不完整的样本","usage_incomplete_samples"]];
     for (const [label,key,places] of metrics) { const row = node("tr"); row.append(node("td", label)); for (const variant of ["baseline","evidence_first"]) { const group = groups[variant], isRating = key.startsWith("mean_") && key !== "mean_completion_seconds"; row.append(node("td", isRating && !(key.startsWith("mean_evaluation_") ? group?.evaluated : group?.rated) ? "未评分" : displayStat(group?.[key], "", places ?? null), "stat-number")); } table.append(row); }
-    const scroll = node("div", undefined, "table-scroll"); scroll.append(table); target.append(scroll, node("p", "— 表示服务端尚无该项数据。执行失败、业务阻断与低评分含义不同；完成耗时包含排队与人工审校等待，不是纯模型推理延迟。", "muted small"));
+    const scroll = node("div", undefined, "table-scroll"); scroll.append(table); target.append(scroll, node("p", "— 表示服务端尚无该项数据。待审或已审校不等于模型解读成功、内容充分或业务可用。执行失败、解读失败、业务阻断与低评分分别统计；完成耗时包含人工等待。", "muted small"));
     target.append(node("h3", "本人样本与评价")); const samples = node("div", undefined, "sample-list");
-    for (const sample of detail.samples || []) { const button = node("button", undefined, "sample-row"); button.append(node("strong", "样本 " + sample.blind_label), statusPill(sample.blocked ? "blocked" : sample.status), node("span", "版本 " + (sample.revision ?? "—") + " · " + (sample.evaluated ? "已评价" : "未评价") + (isLegacy(sample) ? " · 历史工作流" : ""), "muted small")); button.addEventListener("click", () => busy(button, () => loadSample(experiment.id, sample.run_id))); samples.append(button); }
+    for (const sample of detail.samples || []) { const button = node("button", undefined, "sample-row"); button.append(node("strong", "样本 " + sample.blind_label), statusPill(sample.blocked ? "blocked" : sample.status), assessmentPill(sample.assessment_summary), node("span", "版本 " + (sample.revision ?? "—") + " · " + (sample.evaluated ? "已评价" : "未评价") + (isLegacy(sample) ? " · 历史工作流" : ""), "muted small")); button.addEventListener("click", () => busy(button, () => loadSample(experiment.id, sample.run_id))); samples.append(button); }
     if (!detail.samples?.length) samples.append(node("p", "暂无本人样本。聚合统计不会赋予您访问其他研究员私有报告的权限。", "muted")); target.append(samples);
     target.append(node("p", detail.stats?.token_note || "Token 仅汇总提供商已报告用量；缺失不作零，不完整用量仅为已知下限，费用未估算。", "muted small"));
   }

@@ -17,7 +17,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from .assessor import ASSESSMENT_POLICY_VERSION, RuleAssessor, validate_assessment
+from .assessment_state import report_assessment_summary
+from .assessor import ASSESSMENT_POLICY_VERSION, RuleAssessor, _PublicAssessment, validate_assessment
 from .context import ContextBudgetError, ContextPrivacyError, build_context
 from .finance import DCFInputs, FinancialDataset, analyze_financials
 from .harness import ExecutionHarness
@@ -30,6 +31,7 @@ from .planner import (
     planning_candidates,
     required_topics,
 )
+from .question_answer import build_question_answer
 from .react import (
     FOLLOWUP_QUERIES,
     REACT_VERSION,
@@ -68,6 +70,17 @@ MAX_RESEARCH_CALLS = 6
 MAX_REPLANS = 2
 MAX_REVISIONS = 2
 MODEL_TIMEOUT_SECONDS = 70
+
+
+class _AssessmentFailurePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    assessment: _PublicAssessment
+
+    @model_validator(mode="after")
+    def failed_only(self):
+        if self.assessment.status != "failed" or self.assessment.observations:
+            raise ValueError("Only a failed assessment without observations may accompany this error")
+        return self
 
 
 class ResearchRequest(BaseModel):
@@ -316,9 +329,13 @@ def default_registry(*, assessor: Any | None = None, require_audit: bool = False
             assessor.assess, context.resources.get("evidence", []), question, context_packet=packet
         )
         try:
-            assessment = validate_assessment(assessment, context.resources.get("evidence", []), packet)
+            assessment = validate_assessment(
+                assessment, context.resources.get("evidence", []), packet, question=request.question
+            )
         except ValueError as exc:
             raise PermanentToolError("ASSESSMENT_OUTPUT_INVALID") from exc
+        if assessment["status"] == "failed":
+            raise PermanentToolError("ASSESSMENT_FAILED", data={"assessment": assessment})
         return {"assessment": assessment, "context_summary": _context_summary(packet)}
 
     return ToolRegistry(
@@ -353,6 +370,8 @@ def default_registry(*, assessor: Any | None = None, require_audit: bool = False
                 params_schema=EmptyArgs,
                 timeout_seconds=70,
                 max_attempts=1,
+                failure_output_schema=_AssessmentFailurePayload,
+                failure_output_codes=frozenset({"ASSESSMENT_FAILED"}),
             ),
         ],
         max_concurrency=2,
@@ -894,7 +913,10 @@ def build_graph(
                 {
                     "step": "evidence_gate",
                     "status": "passed" if passed else "blocked",
-                    "detail": "逐字比对引用、位置、公司、日期与上传来源快照哈希。匹配上传选段不代表原始财报已独立核验或主张真实。",
+                    "detail": (
+                        "逐字比对引用、位置、公司、日期与上传来源快照哈希。"
+                        "匹配上传选段不代表原始财报已独立核验或主张真实。"
+                    ),
                 }
             ],
         }
@@ -934,17 +956,30 @@ def build_graph(
             "limitations": ["可选定性解读分支失败，保留财务结果与上传选段。"],
         }
         context_summary = {}
-        if result.status == "success" and isinstance(result.data, dict):
+        if (
+            result.status == "success"
+            or (result.status == "permanent_failure" and result.error_code == "ASSESSMENT_FAILED")
+        ) and isinstance(result.data, dict):
             try:
                 # Independently recheck even a custom registered tool's output.
                 packet = _assessment_packet(ResearchRequest.model_validate(snapshot), tool_context(state))
-                assessment = validate_assessment(result.data.get("assessment"), state["evidence"], packet)
+                assessment = validate_assessment(
+                    result.data.get("assessment"), state["evidence"], packet, question=snapshot["question"]
+                )
                 context_summary = _context_summary(packet)
             except (ValueError, TypeError):
                 pass
         gaps = list(state["gaps"])
         if assessment.get("status") == "failed":
             gaps.append("定性模型解读未通过，需人工核对上传选段及对应原始资料。")
+        elif assessment.get("status") == "unavailable":
+            gaps.append("未取得定性模型解读，待审状态不代表研究结论可用。")
+        elif not assessment.get("observations"):
+            gaps.append(
+                "模型未给出已支持的解释；本题已明确列出待核验事项与所需证据。"
+                if (assessment.get("question_answer") or {}).get("sections")
+                else "定性模型返回空观察，未形成可供审阅的模型解读内容。"
+            )
         if context_summary.get("requires_more_evidence"):
             gaps.append("上下文预算未纳入全部引用；原始引用已保留，可据此补查，不能把缺失内容当作不存在。")
         return executed(
@@ -999,6 +1034,13 @@ def build_graph(
             "finance": state["finance"],
             "evidence": state["evidence"],
             "assessment": state["assessment"],
+            "assessment_summary": report_assessment_summary({"assessment": state["assessment"]}),
+            "question_answer": build_question_answer(
+                question=snapshot["question"],
+                finance=state["finance"],
+                evidence=state["evidence"],
+                assessment=state["assessment"],
+            ),
             "model_usage": summarize_usage(state.get("model_usage_events", [])),
             "gaps": gaps,
             "document_conflicts": state.get("document_conflicts", []),

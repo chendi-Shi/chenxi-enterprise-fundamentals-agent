@@ -376,7 +376,12 @@ def test_adapters_admit_each_http_retry_and_send_zero_requests_when_denied(env, 
         sent.append(request)
         if len(sent) == 1:
             return httpx.Response(503, text="synthetic temporary failure")
-        result = {"template": "risk", "topic": "cashflow"} if adapter == "planner" else {"observations": []}
+        result = {"template": "risk", "topic": "cashflow"} if adapter == "planner" else {
+            "observations": [], "question_answer": {"sections": [{
+                "topic": "cashflow", "observation_indices": [], "cannot_determine": ["collection_quality"],
+                "needed_evidence": ["receivable_aging"]
+            }]}
+        }
         return httpx.Response(
             200, json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(result)}}]}
         )

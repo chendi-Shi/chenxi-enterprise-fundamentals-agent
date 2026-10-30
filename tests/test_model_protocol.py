@@ -57,7 +57,10 @@ def test_deepseek_assessor_still_checks_exact_quote_and_sanitizes_retry():
                     "counter_citation_id": None,
                     "explanation": "这是管理层提供的归因，仍需独立资料交叉核验。",
                 }
-            ]
+            ],
+            "question_answer": {"sections": [{"topic": "general", "observation_indices": [],
+                                                "cannot_determine": ["open_question"],
+                                                "needed_evidence": ["question_specific_evidence"]}]},
         }
         return httpx.Response(200, json=completion(json.dumps(content)))
 

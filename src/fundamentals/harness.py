@@ -240,13 +240,38 @@ class ExecutionHarness:
             **body, receipt_hash=_hash({key: value for key, value in body.items() if key != "result"})
         )
 
-    def _record(self, call: ToolCall, context: ToolContext, result: ToolResult) -> None:
+    def _branch_local_denial(self, result: ToolResult, principal: Principal, optional: bool) -> bool:
+        """Only a noncritical optional tool's immutable permission precheck.
+
+        Handler/resource denials have attempted execution, and audit/live
+        authority failures use different codes. Neither can take this path.
+        """
+        spec = self.registry.get_spec(result.tool)
+        return (
+            optional is True
+            and spec is not None
+            and not spec.critical
+            and spec.permission not in principal.permissions
+            and result.status == "permission_denied"
+            and result.error_code == "PERMISSION_DENIED"
+            and result.attempts == 0
+            and result.data is None
+        )
+
+    def _apply_result_block(self, result: ToolResult, principal: Principal, optional: bool) -> None:
+        if (
+            result.status in _HARD_FAILURES and not self._branch_local_denial(result, principal, optional)
+        ) or (result.error_code or "").startswith(("AUDIT_", "HARNESS_")):
+            self._journal.blocked = True
+            self._journal.stop_code = self._journal.stop_code or result.error_code or result.status.upper()
+
+    def _record(
+        self, call: ToolCall, context: ToolContext, result: ToolResult, *, optional: bool = False
+    ) -> None:
         receipt = self._make_receipt(call, context, result)
         self._journal.receipts.append(receipt)
         self._receipts[call.id] = receipt
-        if result.status in _HARD_FAILURES or (result.error_code or "").startswith(("AUDIT_", "HARNESS_")):
-            self._journal.blocked = True
-            self._journal.stop_code = self._journal.stop_code or result.error_code or result.status.upper()
+        self._apply_result_block(result, self.principal, optional)
 
     async def execute(
         self,
@@ -256,6 +281,7 @@ class ExecutionHarness:
         context: ToolContext,
         *,
         call_id: str | None = None,
+        _optional_static_permission: bool = False,
     ) -> ToolResult:
         try:
             call = ToolCall(id=call_id, name=name, args=raw_args)
@@ -289,7 +315,11 @@ class ExecutionHarness:
             if not await self.registry._emit(context, event):
                 return self._deny(name, call.id, "HARNESS_REPLAY_AUTHORITY_FAILED")
             self._journal.replay_count += 1
-            return ToolResult.model_validate(existing.result).model_copy(deep=True)
+            result = ToolResult.model_validate(existing.result).model_copy(deep=True)
+            # Optionality is a property of this server-dispatched batch, not an
+            # enduring capability granted by a previously denied receipt.
+            self._apply_result_block(result, principal, _optional_static_permission)
+            return result
         if call.id in self._inflight:
             # Concurrent duplicates cannot safely inspect uncommitted state.
             return self._deny(name, call.id, "HARNESS_ACTION_IN_FLIGHT")
@@ -337,7 +367,7 @@ class ExecutionHarness:
                 self._journal.blocked or not self._scope_valid(principal, context)
             ):
                 result = self._deny(name, call.id, "HARNESS_SCOPE_OR_ADMISSION_CHANGED")
-            self._record(call, context, result)
+            self._record(call, context, result, optional=_optional_static_permission)
             others_reserved = sum(value for key, value in self._reserved_bytes.items() if key != call.id)
             if (
                 len(_json(self._journal.model_dump()).encode("utf-8")) + others_reserved
@@ -362,8 +392,18 @@ class ExecutionHarness:
     ) -> BatchResult:
         # Registry owns DAG validation, required/optional behavior and bounded
         # parallelism; the injected facade is used only for actual dispatch.
+        optional_calls = {
+            call.id: call.name for call in calls if isinstance(call, ToolCall) and not call.required
+        }
+
+        async def dispatch(name, args, current_principal, child_context, *, call_id=None):
+            return await self.execute(
+                name, args, current_principal, child_context, call_id=call_id,
+                _optional_static_permission=optional_calls.get(call_id) == name,
+            )
+
         try:
-            batch = await self.registry.execute_batch(calls, principal, context, dispatcher=self.execute)
+            batch = await self.registry.execute_batch(calls, principal, context, dispatcher=dispatch)
         except BatchValidationError:
             self._journal.blocked = True
             self._journal.stop_code = "HARNESS_DEPENDENCY_GRAPH_INVALID"

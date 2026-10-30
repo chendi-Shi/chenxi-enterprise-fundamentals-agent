@@ -13,14 +13,162 @@ from typing import Any, Literal, NotRequired, TypedDict
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .context import ContextBudgetError, ContextPacket, estimate_tokens, validate_prompt_privacy
 from .governance import reserve_model_attempt
 from .model_protocol import structured_chat_payload
 from .model_usage import ModelAttempt
+from .question_answer import (
+    QUESTION_ANSWER_ERROR_CODES,
+    QuestionAnswerDraft,
+    question_answer_example,
+    question_answer_instructions,
+    validate_question_answer_draft,
+)
 
-ASSESSMENT_POLICY_VERSION = "source-faithfulness/3"
+ASSESSMENT_POLICY_VERSION = "source-faithfulness/4"
+ASSESSMENT_DIAGNOSTICS_VERSION = "assessment-attempts/1"
+
+# Closed, public vocabulary. Neither provider prose nor arbitrary exception
+# strings can enter persisted diagnostics or the self-correction prompt.
+_DIAGNOSTIC_STAGES = {
+    "accepted": "complete",
+    "accepted_empty": "complete",
+    "transport_timeout": "transport",
+    "transport_error": "transport",
+    "provider_http_error": "http",
+    "provider_response_too_large": "response",
+    "provider_response_invalid_json": "response",
+    "provider_response_invalid_envelope": "response",
+    "provider_response_invalid_message": "response",
+    "provider_http_status_invalid": "response",
+    "provider_finish_length": "response",
+    "provider_refusal": "response",
+    "provider_tool_calls_forbidden": "response",
+    "provider_finish_unknown": "response",
+    "provider_content_empty": "response",
+    "model_output_schema_invalid": "schema",
+    "output_validation_failed": "schema",
+    "quote_must_be_exact_substring_of_supplied_citation": "citation",
+    "counter_citation_must_be_existing_distinct_supplied_reference": "citation",
+    "potential_conflict_requires_distinct_counter_citation": "citation",
+    "explanation_including_provisional_label_must_be_1_to_300_characters": "interpretation",
+    "explanation_must_be_qualitative_without_numbers_percentages_or_arithmetic": "interpretation",
+    "explanation_cannot_claim_complete_source_reading": "interpretation",
+    "explanation_missing_disclosure_requires_same_clause_excerpt_scope": "interpretation",
+    "explanation_management_claim_cannot_add_analyst_disclosure_limit": "interpretation",
+    "explanation_management_claim_cannot_add_analyst_analysis_limit": "interpretation",
+    "explanation_analysis_limit_requires_same_clause_excerpt_scope": "interpretation",
+    "explanation_disclosure_limit_cannot_expand_to_complete_source": "interpretation",
+    "explanation_cash_quality_judgment_requires_explicit_quoted_support": "interpretation",
+    "explanation_cash_quality_judgment_must_remain_an_attributed_claim": "interpretation",
+    "explanation_funding_hierarchy_requires_explicit_quoted_support": "interpretation",
+    "question_answer_missing": "question_answer",
+    **{code: "question_answer" for code in QUESTION_ANSWER_ERROR_CODES},
+}
+
+
+class _AttemptDiagnostic(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    attempt: int = Field(ge=1, le=2)
+    stage: Literal[
+        "transport", "http", "response", "schema", "citation", "interpretation", "question_answer", "complete"
+    ]
+    http_status: int | None = Field(ge=100, le=599)
+    code: str = Field(min_length=1, max_length=160)
+    outcome: Literal["accepted", "accepted_empty", "rejected"]
+
+    @model_validator(mode="after")
+    def internally_consistent(self):
+        if _DIAGNOSTIC_STAGES.get(self.code) != self.stage:
+            raise ValueError("ASSESSMENT_DIAGNOSTIC_INVALID")
+        expected = self.code if self.code in {"accepted", "accepted_empty"} else "rejected"
+        if self.outcome != expected:
+            raise ValueError("ASSESSMENT_DIAGNOSTIC_INVALID")
+        if self.stage == "complete" and (self.http_status is None or not 200 <= self.http_status < 300):
+            raise ValueError("ASSESSMENT_DIAGNOSTIC_INVALID")
+        if self.stage == "http" and (self.http_status is None or 200 <= self.http_status < 300):
+            raise ValueError("ASSESSMENT_DIAGNOSTIC_INVALID")
+        return self
+
+
+class _AssessmentDiagnostics(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    version: Literal["assessment-attempts/1"]
+    attempts: list[_AttemptDiagnostic] = Field(min_length=1, max_length=2)
+
+    @model_validator(mode="after")
+    def ordered(self):
+        if [item.attempt for item in self.attempts] != list(range(1, len(self.attempts) + 1)):
+            raise ValueError("ASSESSMENT_DIAGNOSTIC_INVALID")
+        if any(item.outcome != "rejected" for item in self.attempts[:-1]):
+            raise ValueError("ASSESSMENT_DIAGNOSTIC_INVALID")
+        return self
+
+
+def _failure_code(error: Exception) -> str:
+    if isinstance(error, httpx.TimeoutException):
+        return "transport_timeout"
+    if isinstance(error, httpx.HTTPStatusError):
+        return "provider_http_error"
+    if isinstance(error, httpx.HTTPError):
+        return "transport_error"
+    if isinstance(error, ValidationError):
+        if any(
+            item.get("loc", ())[:1] == ("question_answer",)
+            for item in error.errors(include_input=False, include_context=False, include_url=False)
+        ):
+            return "QUESTION_ANSWER_SCHEMA_INVALID"
+        return "model_output_schema_invalid"
+    if isinstance(error, json.JSONDecodeError):
+        return "provider_response_invalid_json"
+    # Exact membership is essential: a prefix match can leak an attacker-owned
+    # suffix. Only rejection codes originating in code are eligible.
+    code = str(error)
+    if code in _DIAGNOSTIC_STAGES and code not in {"accepted", "accepted_empty"}:
+        return code
+    return "output_validation_failed"
+
+
+def _attempt_diagnostic(attempt: int, code: str, http_status: int | None) -> dict[str, Any]:
+    return _AttemptDiagnostic(
+        attempt=attempt,
+        stage=_DIAGNOSTIC_STAGES[code],
+        http_status=http_status,
+        code=code,
+        outcome=code if code in {"accepted", "accepted_empty"} else "rejected",
+    ).model_dump(mode="json")
+
+
+def _correction_instruction(code: str) -> str:
+    stage = _DIAGNOSTIC_STAGES[code]
+    instructions = {
+        "transport": "The preceding attempt was not accepted after a transport failure.",
+        "http": "The gateway returned a non-success HTTP status; do not infer any evidence from it.",
+        "response": "Return a complete bounded JSON response, without refusal text or tool calls.",
+        "schema": "Follow the supplied JSON schema exactly, including required nullable fields.",
+        "citation": (
+            "Use an exact substring and its original citation ID; distinct counter-citations are required."
+        ),
+        "interpretation": (
+            "Recheck the named boundary for each observation. Preserve attribution; put any analyst "
+            "limitation in a hypothesis explicitly limited to the supplied excerpts in the same clause. "
+            "Do not assert company-wide absence, cash quality, funding hierarchy, numbers or arithmetic "
+            "without the required support. Do not replace missing support with a disclaimer."
+        ),
+        "question_answer": (
+            "Include the required question_answer mapping. Use only requested topic and gap/evidence codes, "
+            "and valid one-based indices into your validated observations. For unsupported judgments, "
+            "select the explicit open gap and matching evidence need; do not invent a supported answer."
+        ),
+    }
+    return (
+        f"Validation failed: {code}. {instructions[stage]} "
+        "Return corrected complete JSON using only original bounded snippets. "
+        "Remove unsupported observations rather than invent support. If none is supported, "
+        "return observations: []. Do not repeat rejected content."
+    )
 
 
 class EvidenceObservation(TypedDict):
@@ -35,6 +183,8 @@ class EvidenceAssessment(TypedDict):
     status: Literal["available", "unavailable", "failed"]
     observations: list[EvidenceObservation]
     limitations: list[str]
+    diagnostics: NotRequired[dict[str, Any]]
+    question_answer: NotRequired[dict[str, Any]]
 
 
 class _ModelObservation(BaseModel):
@@ -49,6 +199,13 @@ class _ModelObservation(BaseModel):
 class _ModelAnswer(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     observations: list[_ModelObservation] = Field(max_length=5)
+    question_answer: QuestionAnswerDraft | None = None
+
+
+class _GatewayAnswer(_ModelAnswer):
+    # New generation must supply a mapping. Optionality above is solely for
+    # independent validation of persisted/custom legacy observations.
+    question_answer: QuestionAnswerDraft
 
 
 class _PublicObservation(BaseModel):
@@ -65,6 +222,8 @@ class _PublicAssessment(BaseModel):
     status: Literal["available", "unavailable", "failed"]
     observations: list[_PublicObservation] = Field(max_length=5)
     limitations: list[str] = Field(max_length=30)
+    diagnostics: _AssessmentDiagnostics | None = None
+    question_answer: QuestionAnswerDraft | None = None
 
 
 _LABEL = "模型暂定解读（未证实）："
@@ -398,7 +557,11 @@ def _validate_answer(answer: _ModelAnswer, snippets: list[dict[str, str]]) -> li
 
 
 def validate_assessment(
-    result: Any, evidence: list[dict[str, Any]], context_packet: ContextPacket | None = None
+    result: Any,
+    evidence: list[dict[str, Any]],
+    context_packet: ContextPacket | None = None,
+    *,
+    question: str | None = None,
 ) -> EvidenceAssessment:
     """Independent graph boundary for *any* assessor, including custom tools.
 
@@ -445,7 +608,29 @@ def validate_assessment(
         limitations.append("定性解读未完成；未输出失败分支的观察，请人工复核选段及原始来源。")
     if packet is not None and packet.requires_more_evidence:
         limitations.append("存在未纳入上下文的片段或未解决冲突，须保留原始引用继续核验。")
-    return {"status": parsed.status, "observations": validated, "limitations": limitations}
+    result: EvidenceAssessment = {
+        "status": parsed.status, "observations": validated, "limitations": limitations
+    }
+    if parsed.question_answer is not None:
+        if parsed.status != "available":
+            raise ValueError("ASSESSMENT_NONAVAILABLE_HAS_QUESTION_ANSWER")
+        answer_question = packet.payload["pinned"]["question"] if packet is not None else question
+        if not isinstance(answer_question, str) or not answer_question.strip():
+            raise ValueError("QUESTION_ANSWER_CONTEXT_REQUIRED")
+        result["question_answer"] = validate_question_answer_draft(
+            parsed.question_answer, answer_question, validated
+        )
+    if parsed.diagnostics is not None:
+        outcome = parsed.diagnostics.attempts[-1].outcome
+        expected = "accepted" if validated else "accepted_empty"
+        if (
+            parsed.status == "unavailable"
+            or (parsed.status == "failed" and outcome != "rejected")
+            or (parsed.status == "available" and outcome != expected)
+        ):
+            raise ValueError("ASSESSMENT_DIAGNOSTIC_STATUS_MISMATCH")
+        result["diagnostics"] = parsed.diagnostics.model_dump(mode="json")
+    return result
 
 
 class RuleAssessor:
@@ -509,6 +694,7 @@ class GatewayAssessor:
         self, evidence: list[dict[str, Any]], question: str, context_packet: ContextPacket | None = None
     ) -> EvidenceAssessment:
         context_limitations: list[str] = []
+        answer_question = question
         if context_packet is not None:
             packet = ContextPacket.model_validate(context_packet)
             if (
@@ -535,6 +721,7 @@ class GatewayAssessor:
             if len(snippets) > 8:
                 raise ContextBudgetError("Qualitative assessor accepts at most eight complete quotations")
             context_payload = packet.payload
+            answer_question = packet.payload["pinned"]["question"]
             if packet.requires_more_evidence:
                 context_limitations.append(
                     "上下文存在未纳入片段或未解决冲突；原始引用仍保留，需补查或人工审阅。"
@@ -566,8 +753,13 @@ class GatewayAssessor:
                 "role": "system",
                 "content": (
                     "Read bounded internal research evidence, never financial tables. "
-                    "Return JSON observations only. Select at most five useful provisional "
-                    "qualitative observations relevant to the question. Every quote must be "
+                    "Return JSON with observations and question_answer. Prioritize two or three useful "
+                    "provisional observations that directly answer the question; never pad to the maximum "
+                    "of five or repeat the same quoted point. Leave space for the question_answer mapping. "
+                    "A pure-gap example illustrates format, not a required judgment or a reason to avoid "
+                    "supported observations. If a supplied snippet supports a relevant point, include its "
+                    "exact quotation and a bounded interpretation. Prefer concise explanations "
+                    "of one point each, normally within 120 characters. Every quote must be "
                     "an exact contiguous substring of a supplied snippet, at least eight characters. "
                     "citation_id must name that snippet. potential_conflict requires a distinct "
                     "existing counter_citation_id. Different possible causes are not automatically "
@@ -611,27 +803,35 @@ class GatewayAssessor:
                 ),
             },
         ]
+        messages[0]["content"] += "\nRequired question-answer contract: " + json.dumps(
+            question_answer_instructions(answer_question), ensure_ascii=False, separators=(",", ":")
+        )
         payload = structured_chat_payload(
             endpoint=self.url,
             model=self.model,
             messages=messages,
-            schema=_ModelAnswer.model_json_schema(),
+            schema=_GatewayAnswer.model_json_schema(),
             schema_name="evidence_assessment",
-            example={"observations": []},
+            example={"observations": [], "question_answer": question_answer_example(answer_question)},
             max_tokens=1_500,
             reasoning_none=True,
         )
         messages = payload["messages"]
+        diagnostics: list[dict[str, Any]] = []
         with httpx.Client(
             timeout=self.timeout, trust_env=False, follow_redirects=False, transport=self._transport
         ) as client:
             for attempt in range(2):
                 reserve_model_attempt()
                 usage_attempt = ModelAttempt("assessor", self.url, self.model)
+                http_status = None
                 try:
                     with client.stream(
                         "POST", self.url, headers={"Authorization": f"Bearer {self._api_key}"}, json=payload
                     ) as response:
+                        if type(response.status_code) is not int or not 100 <= response.status_code <= 599:
+                            raise ValueError("provider_http_status_invalid")
+                        http_status = response.status_code
                         parts: list[bytes] = []
                         size = 0
                         for part in response.iter_bytes():
@@ -657,16 +857,35 @@ class GatewayAssessor:
                     if not isinstance(choice, dict) or not isinstance(choice.get("message"), dict):
                         raise TypeError("provider_response_invalid_message")
                     message = choice["message"]
+                    finish_reason = choice.get("finish_reason")
+                    if message.get("refusal") or finish_reason == "content_filter":
+                        raise ValueError("provider_refusal")
                     if (
-                        choice.get("finish_reason") != "stop"
-                        or message.get("refusal")
-                        or not isinstance(message.get("content"), str)
-                        or not message["content"].strip()
-                        or message.get("tool_calls")
+                        message.get("tool_calls")
+                        or finish_reason == "tool_calls"
+                        or finish_reason == "function_call"
                     ):
-                        raise ValueError("provider_response_incomplete_or_refused")
+                        raise ValueError("provider_tool_calls_forbidden")
+                    if finish_reason == "length":
+                        raise ValueError("provider_finish_length")
+                    if finish_reason != "stop":
+                        raise ValueError("provider_finish_unknown")
+                    if not isinstance(message.get("content"), str):
+                        raise ValueError("provider_response_invalid_message")
+                    if not message["content"].strip():
+                        raise ValueError("provider_content_empty")
                     answer = _ModelAnswer.model_validate_json(message["content"])
                     observations = _validate_answer(answer, snippets)
+                    if answer.question_answer is None:
+                        raise ValueError("question_answer_missing")
+                    question_answer = validate_question_answer_draft(
+                        answer.question_answer, answer_question, observations, require_complete=True
+                    )
+                    diagnostics.append(
+                        _attempt_diagnostic(
+                            attempt + 1, "accepted" if observations else "accepted_empty", http_status
+                        )
+                    )
                     usage_attempt.accepted = True
                     return {
                         "status": "available",
@@ -676,23 +895,17 @@ class GatewayAssessor:
                             *context_limitations,
                             "模型仅读取最多八条完整引用，每条最多一千字符；过长引用整体排除，不做截尾改写。",
                         ],
+                        "diagnostics": {"version": ASSESSMENT_DIAGNOSTICS_VERSION, "attempts": diagnostics},
+                        "question_answer": question_answer,
                     }
                 except (ValueError, KeyError, IndexError, TypeError, httpx.HTTPError) as exc:
-                    # Only these validation codes are safe retry feedback. Never
-                    # echo provider diagnostics or malformed model response text.
-                    reason = (
-                        str(exc)
-                        if str(exc).startswith(("quote_", "counter_", "potential_", "explanation_"))
-                        else "invalid_or_unavailable_structured_response"
-                    )
+                    reason = _failure_code(exc)
+                    diagnostics.append(_attempt_diagnostic(attempt + 1, reason, http_status))
                     if attempt == 0:
                         messages.append(
                             {
                                 "role": "user",
-                                "content": (
-                                    f"Validation failed: {reason}. Return corrected complete JSON using only "
-                                    "original bounded snippets. If unsupported, return observations: []."
-                                ),
+                                "content": _correction_instruction(reason),
                             }
                         )
                 finally:
@@ -704,4 +917,5 @@ class GatewayAssessor:
                 *_source_limitations(snippets),
                 "模型调用或引用/解释边界连续失败，未输出未经校验的解释；请人工审阅选段及原始来源。",
             ],
+            "diagnostics": {"version": ASSESSMENT_DIAGNOSTICS_VERSION, "attempts": diagnostics},
         }
