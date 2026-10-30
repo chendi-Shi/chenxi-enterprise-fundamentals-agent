@@ -44,6 +44,8 @@
       catch { throw new Error("服务响应未能完整读取，请刷新核对任务状态；已提交的操作请勿直接重复提交。"); }
       if (!isCurrent(stamp)) { const error = new Error("会话已变更"); error.silent = true; throw error; }
       if (!response.ok) {
+        const queueMessages = {"User outstanding task limit reached (20)":"本人未结任务已达 20 个上限，包括排队、执行和待审。日额度仍有余量也不能新建；请先由实际审阅者处理待审任务。", "Team outstanding task limit reached":"企业未结任务容量已满，请联系运行负责人处理待审积压。", "Outstanding task capacity reached":"未结任务容量已满，当前不能重新入队；请刷新容量并处理待审积压。"};
+        if (response.status === 429 && queueMessages[result.error]) throw new Error(queueMessages[result.error]);
         const budgetMessages = {subject_research_daily_budget_exceeded:"本人今日新研究任务额度已用尽。配对实验需要两个名额，历史任务也计入；额度按 UTC 日期重置。",tenant_research_daily_budget_exceeded:"企业今日研究任务额度已用尽，请联系服务负责人。",subject_model_daily_budget_exceeded:"本人今日模型请求额度已用尽，重试也计入额度。",tenant_model_daily_budget_exceeded:"企业今日模型请求额度已用尽。",subject_source_storage_budget_exceeded:"本人源资料容量已达上限。",tenant_source_storage_budget_exceeded:"企业源资料容量已达上限。"};
         if (response.status === 429 && budgetMessages[result.error]) throw new Error(budgetMessages[result.error]);
         if (response.status === 503 && result.error === "gateway_busy") throw new Error("当前访问较多，本次请求尚未进入后台，请稍后手动重试。已有研究任务会继续执行。");
@@ -105,9 +107,33 @@
     $("data-policy").textContent = session.allow_real_data && session.data_policy === "approved_sanitized_only" ? "仅允许公司已批准且完成脱敏的真实样本：存储于 Render / Neon，并交由 DeepSeek 处理。每次上传需本人确认；系统不会自动完成脱敏。" : "当前仅允许合成数据。公司批准脱敏真实样本入口尚未开放。";
     $("session").textContent = session.tenant + " · " + session.subject;
   }
+  function outstandingCapacity(usage) {
+    const value = usage?.outstanding;
+    if (!value || !Number.isInteger(value.available_slots) || value.available_slots < 0) return null;
+    for (const scope of ["subject", "tenant"]) {
+      if (!["count", "limit", "remaining"].every(key => Number.isInteger(value[scope]?.[key]) && value[scope][key] >= 0)) return null;
+      if (value[scope].remaining !== Math.max(0, value[scope].limit - value[scope].count)) return null;
+    }
+    return value.available_slots === Math.min(value.subject.remaining,value.tenant.remaining) ? value : null;
+  }
+  function usageSummary(usage) {
+    const mine = usage.usage.subject, limits = usage.limits, capacity = outstandingCapacity(usage);
+    const backlog = capacity ? `本人未结任务 ${capacity.subject.count}/${capacity.subject.limit}，企业 ${capacity.tenant.count}/${capacity.tenant.limit}；当前可容纳 ${capacity.available_slots} 个新任务（包括排队、执行和待审；配对需要 2 个位置）。${capacity.available_slots < 2 ? "未结容量不足以提交新配对，请先由实际审阅者处理待审任务。" : ""}` : "未取得未结任务容量，请刷新后再提交。";
+    return `UTC ${usage.day_utc} · 本人今日任务 ${mine.research}/${limits.subject_research_daily}，日额度余量 ${Math.max(0,limits.subject_research_daily-mine.research)} 个；${backlog} · 模型请求 ${mine.model_attempts}/${limits.subject_model_attempts_daily} 次（含重试） · 源资料 ${(mine.source_bytes/1048576).toFixed(2)}/${(limits.subject_source_bytes/1048576).toFixed(0)} MiB。日额度不等于可提交容量；以上是刷新时快照，提交时服务端仍会原子检查。模型次数不是金额。`;
+  }
+  function requireSubmissionCapacity(usage, required) {
+    const capacity = outstandingCapacity(usage);
+    if (!capacity) throw new Error("未取得有效的未结任务容量，本次未提交研究。请刷新本人额度。");
+    if (capacity.available_slots < required) throw new Error(`未结任务容量不足：本次需要 ${required} 个位置，当前只有 ${capacity.available_slots} 个。本次未提交；请由实际审阅者处理待审任务，系统不会自动批准、退回或删除旧报告。`);
+    for (const scope of ["subject", "tenant"]) {
+      const remaining = usage.limits[scope + "_research_daily"] - usage.usage[scope].research;
+      if (!Number.isFinite(remaining) || remaining < required) throw new Error("今日研究额度不足，本次未提交研究。");
+    }
+  }
   async function refreshUsage() {
-    const usage = await api("/usage"), mine = usage.usage.subject, limits = usage.limits;
-    $("usage-state").textContent = `UTC ${usage.day_utc} · 本人今日任务 ${mine.research}/${limits.subject_research_daily}，还可新建 ${Math.max(0,limits.subject_research_daily-mine.research)} 个（配对需要 2 个） · 模型请求 ${mine.model_attempts}/${limits.subject_model_attempts_daily} 次（含重试） · 源资料 ${(mine.source_bytes/1048576).toFixed(2)}/${(limits.subject_source_bytes/1048576).toFixed(0)} MiB。模型次数不是金额，展示为刷新时观测。`;
+    const usage = await api("/usage");
+    $("usage-state").textContent = usageSummary(usage);
+    return usage;
   }
   async function refreshResources() {
     resources = await api("/resources"); const previous = $("dataset").value; $("dataset").replaceChildren();
@@ -353,7 +379,7 @@
   for (const id of ["financial-file", "document-file"]) $(id).addEventListener("change", () => { $("approved-sanitized").checked = false; });
   $("sample").addEventListener("click", () => busy($("sample"), async stamp => { const [financial, docs] = await Promise.all([fetch("/examples/financials.json").then(response => response.json()), fetch("/examples/docs.json").then(response => response.json())]); requireSession(stamp); const row = await api("/datasets", "POST", financial); for (const doc of docs) await api("/documents", "POST", doc); await refreshResources(); $("dataset").value = row.id; renderDocuments(); $("asof").value = "2026-06-30"; $("question").value = "利润率变化是否得到现金流支持？哪些业务解释仍需核验？"; notice("合成样例已导入，不对应任何真实公司。"); }));
   $("dataset").addEventListener("change", renderDocuments); $("research-experiment").addEventListener("change", updateAssignmentNote);
-  $("research").addEventListener("submit", event => { event.preventDefault(); busy($("submit"), async stamp => { const request = {dataset_id:$("dataset").value,document_ids:Array.from($("documents").querySelectorAll("input:checked")).map(input => input.value),question:$("question").value,as_of:$("asof").value}; if (request.document_ids.length > 20) throw new Error("最多选择 20 份文档，请取消部分勾选后再提交。"); const file = $("dcf-file").files[0]; if (file) request.dcf = await readJSON(file); requireSession(stamp); const experimentId = $("research-experiment").value; if (experimentId) { const result = await api(`/experiments/${idPath(experimentId)}/runs`, "POST", request, {"Idempotency-Key":submissionKey()}); if (!result.runs?.length) throw new Error("实验提交未返回任务，请刷新核对。"); activeRun = {id:result.runs[0].id,status:result.runs[0].status}; notice(result.deduplicated ? "相同实验工作已存在，已打开原任务；不会把去重任务计作新样本。" : `实验已提交 ${result.runs.length} 个任务，策略由服务端分配。`); if (selectedExperiment !== experimentId) { activeSample = null; experimentDetail = null; sampleSelection++; $("experiment-sample").hidden = true; } selectedExperiment = experimentId; } else { activeRun = await api("/runs", "POST", request, {"Idempotency-Key":submissionKey()}); notice("研究任务已入队，将刷新执行状态。"); } runTarget = activeRun.id; await refreshRuns(); await refreshUsage(); }); });
+  $("research").addEventListener("submit", event => { event.preventDefault(); busy($("submit"), async stamp => { const request = {dataset_id:$("dataset").value,document_ids:Array.from($("documents").querySelectorAll("input:checked")).map(input => input.value),question:$("question").value,as_of:$("asof").value}; if (request.document_ids.length > 20) throw new Error("最多选择 20 份文档，请取消部分勾选后再提交。"); const file = $("dcf-file").files[0]; if (file) request.dcf = await readJSON(file); requireSession(stamp); const experimentId = $("research-experiment").value; const latestUsage = await refreshUsage(); requireSession(stamp); requireSubmissionCapacity(latestUsage, experimentId && experiments.find(item => item.id === experimentId)?.mode !== "online" ? 2 : 1); if (experimentId) { const result = await api(`/experiments/${idPath(experimentId)}/runs`, "POST", request, {"Idempotency-Key":submissionKey()}); if (!result.runs?.length) throw new Error("实验提交未返回任务，请刷新核对。"); activeRun = {id:result.runs[0].id,status:result.runs[0].status}; notice(result.deduplicated ? "相同实验工作已存在，已打开原任务；不会把去重任务计作新样本。" : `实验已提交 ${result.runs.length} 个任务，策略由服务端分配。`); if (selectedExperiment !== experimentId) { activeSample = null; experimentDetail = null; sampleSelection++; $("experiment-sample").hidden = true; } selectedExperiment = experimentId; } else { activeRun = await api("/runs", "POST", request, {"Idempotency-Key":submissionKey()}); notice("研究任务已入队，将刷新执行状态。"); } runTarget = activeRun.id; await refreshRuns(); await refreshUsage(); }); });
   $("create-experiment").addEventListener("submit", event => { event.preventDefault(); busy($("experiment-create"), async () => { const experiment = await api("/experiments", "POST", {name:$("experiment-name").value.trim(),mode:$("experiment-mode").value,scope:$("experiment-mode").value === "online" ? "tenant" : "personal"}); $("experiment-name").value = ""; await refreshExperiments(); await loadExperiment(experiment.id); notice("实验已创建。选择该实验提交研究后，结果会从实际任务记录汇总。"); }); });
   $("refresh").addEventListener("click", () => busy($("refresh"), refreshRuns));
   $("refresh-experiments").addEventListener("click", () => busy($("refresh-experiments"), async () => { await refreshExperiments(); if (selectedExperiment) await loadExperiment(selectedExperiment); }));

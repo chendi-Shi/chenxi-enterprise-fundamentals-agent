@@ -426,6 +426,7 @@ audit_events = Table(
 )
 ZERO_HASH = "0" * 64
 PENDING_STATUSES = ("queued", "running", "waiting_review")
+MAX_PENDING_PER_SUBJECT = 20
 FINISH_STATUSES = ("waiting_review", "completed", "rejected", "failed", "blocked")
 
 
@@ -815,6 +816,41 @@ class Database:
         if found is None and self._source_usage(conn, tenant) + size_bytes > limits["tenant_source_bytes"]:
             raise BudgetExceeded("tenant_source_storage_budget_exceeded")
 
+    def _outstanding_usage(self, conn: Connection, tenant: str, actor: str) -> dict[str, Any]:
+        # A single aggregate query keeps both scopes on the same capacity snapshot.
+        # It never returns another researcher's identifiers or report contents.
+        counts = {scope: dict.fromkeys(PENDING_STATUSES, 0) for scope in ("subject", "tenant")}
+        for status, total, own in conn.execute(
+            select(
+                runs.c.status,
+                func.count(),
+                func.sum(case((runs.c.actor == actor, 1), else_=0)),
+            )
+            .where(runs.c.tenant == tenant, runs.c.status.in_(PENDING_STATUSES))
+            .group_by(runs.c.status)
+        ):
+            counts["tenant"][status] = int(total)
+            counts["subject"][status] = int(own)
+        result: dict[str, Any] = {"included_statuses": list(PENDING_STATUSES)}
+        for scope, limit in (
+            ("subject", MAX_PENDING_PER_SUBJECT),
+            ("tenant", self.max_pending_per_tenant),
+        ):
+            count = sum(counts[scope].values())
+            result[scope] = {
+                "count": count,
+                "limit": limit,
+                "remaining": max(0, limit - count),
+                "status_counts": counts[scope],
+            }
+        available = min(result["subject"]["remaining"], result["tenant"]["remaining"])
+        return {
+            **result,
+            "available_slots": available,
+            "pair_fits": available >= 2,
+            "note": "容量快照，提交时仍原子复核；日额度独立限制",
+        }
+
     def governance_usage(self, tenant, actor):
         with self._write() as conn:
             self._head(conn, tenant)
@@ -830,6 +866,7 @@ class Database:
             return {
                 "day_utc": day,
                 "usage": usage,
+                "outstanding": self._outstanding_usage(conn, tenant, actor),
                 **self._limits(conn, tenant),
                 "accounting": {
                     "model": "HTTP attempt reservations, not provider invoices; no timeout refunds",
@@ -1315,7 +1352,7 @@ class Database:
                 runs.c.status.in_(PENDING_STATUSES),
             )
         ).scalar_one()
-        if own_pending >= 20:
+        if own_pending >= MAX_PENDING_PER_SUBJECT:
             raise QueueFull("User outstanding task limit reached (20)")
         self._reserve_daily(conn, tenant, actor, "research")
         now = _now()
@@ -1782,7 +1819,7 @@ class Database:
                     .select_from(runs)
                     .where(runs.c.tenant == tenant, runs.c.status.in_(PENDING_STATUSES))
                 ).scalar_one()
-                if own_pending >= 20 or pending >= self.max_pending_per_tenant:
+                if own_pending >= MAX_PENDING_PER_SUBJECT or pending >= self.max_pending_per_tenant:
                     raise QueueFull("Outstanding task capacity reached")
             values = {
                 "status": "queued",
